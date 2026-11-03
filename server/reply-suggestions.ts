@@ -12,7 +12,7 @@ async function evidence(merchantId:number,conversationId:number){
     const summary=handoffSummary.parse(snapshot.summary);
     const sourceBinding=z.string().regex(/^[a-f0-9]{64}$/).parse(snapshot.sourceBinding);
     if(summary.conversationId!==conversationId)throw Error('Conversation mismatch');
-    return {sourceBinding,conversationId,version:summary.version,lastMessageId:summary.lastMessageId,messages:summary.messages.slice(-10),facts:summary.facts,offers:summary.offers};
+    return {sourceBinding,conversationId,version:summary.version,lastMessageId:summary.lastMessageId,messages:summary.messages.slice(-10),facts:summary.facts,offers:summary.offers,...(summary.crmGoal!==undefined?{crmGoal:summary.crmGoal}:{})};
   }catch{throw new TRPCError({code:'NOT_FOUND',message:'Conversation evidence unavailable'});}
 }
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');

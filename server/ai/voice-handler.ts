@@ -4,6 +4,8 @@
  */
 
 import { transcribeAudio } from './openai';
+import { sql } from 'drizzle-orm';
+import { markCrmMessage } from '../integrations/byaan-crm-message';
 import { downloadPublicMedia } from '../security/download-media';
 import { chatWithSari } from './sari-personality';
 import {
@@ -63,13 +65,14 @@ export async function processVoiceMessage(params: {
 
     // UPDATE placeholder with actual transcription
     if (placeholderMsg?.id) {
-      const { getPool } = await import('../db');
-      const pool = await getPool();
-      if (pool) {
-        await pool.execute(
-          'UPDATE messages SET content = ? WHERE id = ?',
-          [transcription, placeholderMsg.id]
-        );
+      const { getDb } = await import('../db/connection');
+      const database = await getDb();
+      if (database) {
+        await database.transaction(async tx=>{
+          await tx.execute(sql`UPDATE messages SET content=${transcription} WHERE id=${placeholderMsg.id} AND conversationId=${params.conversationId}
+            AND EXISTS(SELECT 1 FROM conversations WHERE id=${params.conversationId} AND merchantId=${params.merchantId})`);
+          await markCrmMessage(tx,placeholderMsg.id,params.conversationId,'service');
+        });
       }
     }
 

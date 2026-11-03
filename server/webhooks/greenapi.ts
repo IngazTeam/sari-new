@@ -324,6 +324,7 @@ async function processTextMessage(params: {
     // FIX-RACE: If uniqueIndex blocks this insert (concurrent webhook), DuplicateMessageError
     // is thrown and propagates up — no AI, no send, no duplicate response.
     const incomingMsg = await createMessage({
+      crmPurpose: params.isGroupMessage ? undefined : 'service',
       conversationId: params.conversationId,
       direction: 'incoming',
       messageType: params.mediaUrl ? 'document' : params.imageUrl ? 'image' : 'text',
@@ -585,7 +586,7 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         if (outText && payload.idMessage) {
           const externalId = await manualMessageExternalId(instance.merchantId, conv.id, instanceId, payload.idMessage);
           try { if (externalId) await createMessage({ conversationId: conv.id, direction: 'outgoing', senderType: 'merchant', messageType: 'text',
-            content: outText, externalId, isProcessed: 1 }); }
+            content: outText, externalId, isProcessed: 1, crmPurpose:'service' }); }
           catch (error) { if (!(error instanceof DuplicateMessageError)) throw error; }
         }
 
@@ -1365,6 +1366,7 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         senderType: 'assistant',
         messageType: 'text',
         content: response,
+        crmPurpose: groupChatId ? undefined : 'service',
         voiceUrl: null,
         isProcessed: 1,
         aiResponse: response,

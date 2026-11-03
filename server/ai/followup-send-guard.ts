@@ -4,6 +4,7 @@ import { getFollowupPolicy } from './followup-policy';
 import { isFollowupTimeAllowed } from '../../shared/followup-policy';
 import { hasContextualFollowupProof } from './contextual-followup';
 import { hasAutomaticFollowupProof } from './automatic-followup-context';
+import { authorizeCrmFollowup,settleCrmFollowup } from '../integrations/byaan-crm-bridge';
 
 export function followupPhoneForms(raw: string): string[] {
   const phone = normalizeCampaignPhone(raw);
@@ -18,6 +19,9 @@ export async function canDispatchSalesFollowup(pool: Pool, input: {
   const guard = input.followUpGuard, phone = normalizeCampaignPhone(input.to);
   if (!guard || !Number.isSafeInteger(guard.id) || guard.id <= 0 || !/^claim_[\w]+$/.test(guard.token)
     || input.idempotencyKey !== `sales_followup:${input.merchantId}:${guard.id}` || !phone) return false;
+  if(!await authorizeCrmFollowup(input.merchantId,guard.id)){await settleCrmFollowup(input.merchantId,guard.id);return false;}
+  let admitted=false;
+  try {
   const forms = followupPhoneForms(input.to);
   const placeholders = forms.map(() => '?').join(',');
   const eligibilitySql = `SELECT f.* FROM sales_followups f
@@ -51,7 +55,7 @@ export async function canDispatchSalesFollowup(pool: Pool, input: {
     if (!await hasAutomaticFollowupProof(connection, eligible[0])) return false;
     if (eligible[0].follow_up_type !== 'customer_requested' && (input.kind !== 'text' || input.text !== eligible[0].message_text)) return false;
     const [prior] = await connection.execute<RowDataPacket[]>('SELECT * FROM sales_followup_dispatches WHERE followup_id=?', [guard.id]);
-    if (prior.length) return prior[0].merchant_id === input.merchantId && prior[0].customer_phone === phone && prior[0].state !== 'released';
+    if (prior.length) {admitted=prior[0].merchant_id === input.merchantId && prior[0].customer_phone === phone && prior[0].state !== 'released';return admitted;}
     const [counts] = await connection.execute<RowDataPacket[]>(`SELECT
       (SELECT COUNT(*) FROM sales_followup_dispatches WHERE merchant_id=? AND customer_phone=?
         AND state<>'released' AND admitted_at>=TIMESTAMPADD(DAY,-7,UTC_TIMESTAMP(3))) +
@@ -62,8 +66,9 @@ export async function canDispatchSalesFollowup(pool: Pool, input: {
     if (Number(counts[0].count) >= policy.weeklyLimit) return false;
     await connection.execute(`INSERT INTO sales_followup_dispatches (followup_id,merchant_id,customer_phone) VALUES (?,?,?)`, [guard.id, input.merchantId, phone]);
     await connection.commit();
-    return true;
+    admitted=true;return true;
   } finally { try { await connection.rollback(); } finally { connection.release(); } }
+  }finally{if(!admitted)await settleCrmFollowup(input.merchantId,guard.id);}
 }
 
 /** Only a definitive rejection releases capacity. Crashes/unknown outcomes keep their reservation. */
@@ -72,4 +77,5 @@ export async function settleSalesFollowupDispatch(pool: Pick<Pool, 'execute'>, m
   await pool.execute(`UPDATE sales_followup_dispatches SET state=?,settled_at=UTC_TIMESTAMP(3)
     WHERE followup_id=? AND merchant_id=? AND state='reserved'`,
   [outcome === 'rejected' ? 'released' : outcome, followupId, merchantId]);
+  await settleCrmFollowup(merchantId,followupId);
 }

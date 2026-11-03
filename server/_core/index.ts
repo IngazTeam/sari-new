@@ -40,6 +40,7 @@ import { applySecurityMiddleware, securityLogger } from "./security";
 import { logError } from "./logger";
 import { installProductionConsoleRedaction } from "../security/log-redaction";
 import { startByaanOutboxWorker } from "../integrations/byaan-outbox";
+import { startCrmOutboxWorker } from '../integrations/byaan-crm-bridge';
 import { startZidOrderNotificationWorker } from "../integrations/zid-order-notification-outbox";
 import { startSallaWebhookReceiptWorker } from "../integrations/salla-webhook-receipts";
 import { startSallaCreationEffectsWorker } from "../integrations/salla-creation-effects";
@@ -487,6 +488,7 @@ async function startServer() {
 
       // Durable, signed Byaan lifecycle delivery with retry/backoff.
       startByaanOutboxWorker();
+      startCrmOutboxWorker();
 
       // Opt-in, PII-minimized merchant alerts for newly accepted Zid orders.
       startZidOrderNotificationWorker();

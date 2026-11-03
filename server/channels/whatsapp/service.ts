@@ -92,6 +92,9 @@ async function dispatchMerchantWhatsApp(input: SendMerchantWhatsAppInput): Promi
   accepted: boolean; duplicate: boolean; status: WhatsAppDeliveryStatus; providerMessageId?: string; errorCode?: string;
 }> {
   validateSendInput(input);
+  const crmReplyTransport=input.idempotencyKey.startsWith('crm_reply:')||!!input.crmReplyGuard;
+  if(crmReplyTransport&&(!input.crmReplyGuard||!input.idempotencyKey.startsWith('crm_reply:')||input.retryFailed))
+    return {accepted:false,duplicate:false,status:'failed',errorCode:'crm_reply_suppressed'};
   // Old clients must restore history and create a reviewed document, never bypass it.
   if (input.idempotencyKey.startsWith('quotation:'))
     return {accepted:false,duplicate:false,status:'failed',errorCode:'quotation_legacy_retired'};
@@ -144,7 +147,7 @@ async function dispatchMerchantWhatsApp(input: SendMerchantWhatsAppInput): Promi
       [input.merchantId, input.messageId || null, instance.id, config.provider, input.idempotencyKey,
         JSON.stringify({ to: input.to, kind: input.kind, text: input.text, mediaUrl: input.mediaUrl,
           fileName: input.fileName, template: input.template, campaignGuard:input.campaignGuard, inboundJobId: execution?.id, escalationGuard: input.escalationGuard, sallaOrderGuard: input.sallaOrderGuard, wooOrderGuard:input.wooOrderGuard, calendlyGuard:input.calendlyGuard,cartReminderGuard:input.cartReminderGuard,orderNoticeGuard:input.orderNoticeGuard,
-          replyGuard: input.replyGuard, promotionGuard:input.promotionGuard, salesOfferGuard: input.salesOfferGuard, salesReplyGuard: input.salesReplyGuard, quotationGuard: input.quotationGuard, coachingGuard: input.coachingGuard, onboardingGuard: input.onboardingGuard, staffReplyGuard:input.staffReplyGuard, staffVoiceGuard:input.staffVoiceGuard, staffCompatibilityGuard:input.staffCompatibilityGuard, staffCompatibilityVoiceGuard:input.staffCompatibilityVoiceGuard, bookingNoticeGuard: input.bookingNoticeGuard, appointmentReminderGuard: input.appointmentReminderGuard }), input.merchantId]
+          replyGuard: input.replyGuard, promotionGuard:input.promotionGuard, salesOfferGuard: input.salesOfferGuard, salesReplyGuard: input.salesReplyGuard, quotationGuard: input.quotationGuard, coachingGuard: input.coachingGuard, onboardingGuard: input.onboardingGuard, staffReplyGuard:input.staffReplyGuard, crmReplyGuard:input.crmReplyGuard, staffVoiceGuard:input.staffVoiceGuard, staffCompatibilityGuard:input.staffCompatibilityGuard, staffCompatibilityVoiceGuard:input.staffCompatibilityVoiceGuard, bookingNoticeGuard: input.bookingNoticeGuard, appointmentReminderGuard: input.appointmentReminderGuard }), input.merchantId]
     );
     if (Number(inserted.affectedRows) !== 1) throw new Error('WhatsApp delivery reservation unavailable');
     reserved = true;
@@ -396,6 +399,14 @@ async function dispatchMerchantWhatsApp(input: SendMerchantWhatsAppInput): Promi
       errorCode,
     };
   };
+  if(crmReplyTransport){
+    let enteredProvider=false;
+    try{const {withCrmReplyAuthority}=await import('../../integrations/byaan-crm-reply');
+      return await withCrmReplyAuthority(input,config,async tx=>{enteredProvider=true;return sendReserved(tx);});}
+    catch{if(enteredProvider)throw new WhatsAppDeliveryStateError();
+      await pool.execute("UPDATE whatsapp_message_deliveries SET status='failed',error_code='crm_reply_suppressed',status_updated_at=UTC_TIMESTAMP() WHERE merchant_id=? AND idempotency_key=? AND status='queued'",[input.merchantId,input.idempotencyKey]);
+      return {accepted:false,duplicate:false,status:'failed',errorCode:'crm_reply_suppressed'};}
+  }
   if(orderNoticeTransport){
     let enteredProvider=false;
     try{const {withOrderNoticeTransportAuthority}=await import('../../order-notification-dispatch');return await withOrderNoticeTransportAuthority(input,config,instance.id,async tx=>{enteredProvider=true;return sendReserved(tx);});}

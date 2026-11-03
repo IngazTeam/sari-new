@@ -51,6 +51,66 @@ describe.skipIf(!process.env.DATABASE_URL)('Byaan checkout invitations through r
     mocks.llm.mockResolvedValue(JSON.stringify({ productId: product })); vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
   afterEach(async () => { vi.restoreAllMocks(); await cleanupDisposableMerchants(users); }); afterAll(closeDb);
+  it.each(['program','product'])('offers and verifies a typed %s invitation without creating a sale', async type=>{
+    await q('UPDATE products SET sallaProductId=?,product_type=? WHERE id=?',[
+      'byaan:'+type+':17',type==='program'?'service':'digital',product]);
+    const common={success:true,kind:'catalog_checkout_invitation',target_type:type,target_id:'17',currency:'SAR',amount_minor:11500,tax_minor:1500,
+      quoted_at:new Date().toISOString(),price_guaranteed:false,payment_status:'not_created',enrollment_status:'not_created'};
+    mocks.post.mockImplementation(async config=>{
+      const body=JSON.parse(config.data); const selection=body.selection_id ?? null;
+      expect(body.target_type).toBe(type);expect(body.target_id).toBe('17');expect(body.course_id).toBeUndefined();
+      const required=type==='program' && !selection;
+      return {status:200,data:{...common,selection_id:selection,requires_selection:required,available:!required,
+        selections:type==='program'?[{id:31,date:'2026-12-01',time:null,available:true}]:[],
+        schedule:{date:selection?'2026-12-01':null,time:null,timezone:'Asia/Riyadh'},
+        checkout_url:required?null:'https://synthetic.example.com/'+(type==='program'?'programs':'products')+'/local'+(selection?'?batch='+selection:'')}};
+    });
+    let next=await incoming(type==='program'?'سجلني في برنامج ساري':'أريد شراء منتج ساري');
+    let text=await route(next,type==='program'?'سجلني في برنامج ساري':'أريد شراء منتج ساري');
+    expect(text).toContain('[BC-');await deliver(next,text!);
+    if(type==='program') {next=await incoming('الموعد 1');text=await route(next,'الموعد 1');expect(text).toContain('البرنامج');await deliver(next,text!);}
+    const consent=await incoming('نعم'), invitation=await route(consent,'نعم');
+    expect(invitation).toContain('/'+(type==='program'?'programs':'products')+'/local');
+    const saved=await row();expect(saved.status).toBe('accepted');expect(saved.order_id).toBeNull();expect(saved.external_order_key).toBeNull();
+    expect(await route(consent,'نعم')).toBe(invitation);
+    await q('UPDATE products SET isActive=0 WHERE id=?',[product]);
+    expect(await route(consent,'نعم')).toBe(UNAVAILABLE);
+  });
+  it('exports only an intact offer CRM reference for the same conversation and ownership',async()=>{
+    const {crmCheckoutReferenceForUnderstanding:reference}=await import('./byaan-checkout-agreements');
+    const expected=randomUUID(); quote.checkout_url += '?crm_ref='+expected; quote.crm_reference=expected;
+    const offer=await offered(), next=await incoming('أريد إكمال هذا العرض');
+    const db=await (await getPool())!.getConnection();
+    try {
+      expect(await reference(db,next,offer.id,0)).toBe(expected);
+      expect(await reference(db,{...next,merchantId:next.merchantId+1},offer.id,0)).toBeNull();
+      expect(await reference(db,{...next,conversationId:next.conversationId+1},offer.id,0)).toBeNull();
+      expect(await reference(db,next,offer.id,1)).toBeNull();
+      expect(await reference(db,identity,offer.id,0)).toBeNull();
+      await q("UPDATE sales_quotations SET total=total+1 WHERE id=?",[offer.id]);
+      expect(await reference(db,next,offer.id,0)).toBeNull();
+    } finally {db.release();}
+  });
+  it('passes only the server execution CRM proof to the signed checkout invitation',async()=>{
+    const {getByaanCheckoutQuote}=await import('../integrations/byaan');
+    const proof={reference:randomUUID(),binding_version:randomUUID(),conversation_id:identity.conversationId,ownership_version:2,
+      fingerprint:'a'.repeat(64),valid_until:new Date(Date.now()+60000).toISOString()};
+    const result=await withInboundExecution({...execution(async()=>{}),crmContext:proof},()=>getByaanCheckoutQuote(identity.merchantId,{courseId:'17'}));
+    expect(result.success).toBe(true);
+    const request=mocks.post.mock.calls[0][0];
+    expect(request.headers['X-Sari-Signature-Version']).toBe('2');
+    const {buildByaanCanonicalRequest,signByaanRequest}=await import('../integrations/byaan-security');
+    expect(request.headers['X-Sari-Signature']).toBe(signByaanRequest(buildByaanCanonicalRequest({version:'2',
+      timestamp:request.headers['X-Sari-Timestamp'],deliveryId:request.headers['X-Sari-Delivery-Id'],method:'POST',path:'/api/sari/checkout-quote',
+      tenantDomain:'synthetic.example.com',rawBody:request.data}),'synthetic-checkout-signing-secret-only'));
+    const body=JSON.parse(request.data);
+    expect(body.crm_context).toMatchObject({merchant_id:String(identity.merchantId),conversation_id:`conv_${identity.conversationId}`,
+      context_reference:proof.reference,binding_version:proof.binding_version,ownership_version:2});
+    expect(Object.keys(body.crm_context).sort()).toEqual(['request_id','merchant_id','conversation_id','context_reference','binding_version','ownership_version'].sort());
+    mocks.post.mockClear();
+    await withInboundExecution({...execution(async()=>{}),merchantId:identity.merchantId+1,crmContext:proof},()=>getByaanCheckoutQuote(identity.merchantId,{courseId:'17'}));
+    expect(JSON.parse(mocks.post.mock.calls[0][0].data)).not.toHaveProperty('crm_context');
+  });
   it('takes semantic paraphrases through session selection, consent and final WhatsApp delivery with durable interpretation', async () => {
     const semanticRoute = async (source: CheckoutIdentity, message: string, action: ConversationUnderstanding['action']) => {
       mocks.llm.mockImplementation(async messages => {

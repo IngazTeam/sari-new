@@ -10,7 +10,8 @@ import { byaanCheckoutReceipt, readByaanCheckoutQuote, type ByaanCheckoutQuote }
 import { byaanSalesTransaction as tx, lockByaanSalesAuthority } from '../integrations/byaan-sales-operations';
 import { normalizeByaanTenantDomain } from '../integrations/byaan-security';
 import { assertCheckoutAgreementSchema, assertCheckoutIdentity, type CheckoutIdentity } from './checkout-agreements';
-import { currentByaanCourse, isByaanEnrollmentConsent } from './byaan-enrollment-agreements';
+import { currentByaanCheckoutTarget } from './byaan-checkout-catalog';
+import { isByaanEnrollmentConsent } from './byaan-enrollment-agreements';
 import { hasCheckoutOfferEvidence } from './checkout-offer-evidence';
 import { isSalesRefusal, normalizeCustomerText } from './customer-decision';
 import { policyArtifactDigest as digest } from './learning-policy-evaluation-bundle';
@@ -31,7 +32,7 @@ export const BYAAN_CHECKOUT_REVIEW = 'يوجد طلب سابق يحتاج مرا
 const safeReplies = [BYAAN_CHECKOUT_CLARIFY, BYAAN_CHECKOUT_UNAVAILABLE, BYAAN_CHECKOUT_CHANGED, BYAAN_CHECKOUT_DECLINED, BYAAN_CHECKOUT_SESSION, BYAAN_CHECKOUT_REVIEW];
 const id = z.number().int().positive().max(2147483647), hash = z.string().regex(/^[a-f0-9]{64}$/);
 const courseSchema = z.object({ productId: id, courseId: z.string().regex(/^[1-9][0-9]{0,14}$/), name: z.string().min(1).max(255),
-  priceMinor: z.number().int().nonnegative(), currency: z.literal('SAR'), startsAt: z.string().nullable(), endsAt: z.string().nullable(), catalogDigest: hash }).strict();
+  priceMinor: z.number().int().nonnegative(), currency: z.literal('SAR'), startsAt: z.string().nullable(), endsAt: z.string().nullable(), catalogDigest: hash, targetType:z.enum(['program','product']).optional() }).strict();
 const snapshotSchema = z.object({ version: z.literal(1), merchantId: id, conversationId: id, sourceMessageId: id,
   customerPhone: z.string(), authorityHash: hash, ownershipVersion: z.number().int().nonnegative(), sourceDigest: hash,
   tenantDomain: z.string(), course: courseSchema, quote: byaanCheckoutReceipt,
@@ -40,7 +41,7 @@ const consentSchema = z.object({ incomingMessageId: id, contentDigest: hash, sna
 type Snapshot = z.infer<typeof snapshotSchema>;
 type Extraction = { sourceText: string; memoryCutoff: number; product: { productId: number; name: string; reference: string } };
 const decode = (v: any) => typeof v === 'string' ? JSON.parse(v) : v;
-const quoteInput = (q: ByaanCheckoutQuote) => ({ courseId: q.course_id, ...(q.session_id ? { sessionId: q.session_id } : {}) });
+const quoteInput = (q: ByaanCheckoutQuote) => ({ courseId: q.course_id, ...(q.target_type ? {targetType:q.target_type} : {}), ...(q.session_id ? { sessionId: q.session_id } : {}) });
 const sessions = (q: ByaanCheckoutQuote) => q.sessions.filter(s => s.available).slice(0, 20);
 export function byaanSessionChoice(text: string): number | null {
   const decision = semanticAction(text, ['select_session'], 'byaan_checkout');
@@ -54,13 +55,15 @@ export function byaanCheckoutOfferText(quotationId: number, s: Snapshot) {
     + sessions(s.quote).map((v, i) => `${i + 1}. ${v.date || 'التاريخ غير محدد'}${v.time ? ` — ${v.time}` : ''}`).join('\n')
     + `\n\nتوقيت الأكاديمية: ${s.quote.schedule.timezone}.\n` + BYAAN_CHECKOUT_SESSION;
   const selected = s.quote.schedule;
-  return `عرض الدورة [BC-${quotationId}]\n\nالدورة: ${s.course.name}\n`
+  const label = s.course.targetType === 'program' ? 'البرنامج' : s.course.targetType === 'product' ? 'المنتج' : 'الدورة';
+  return `عرض ${label} [BC-${quotationId}]\n\n${label}: ${s.course.name}\n`
     + (selected.date ? `الموعد: ${selected.date}${selected.time ? ` — ${selected.time}` : ''} (${selected.timezone})\n` : '')
     + `الإجمالي الحالي في بيان: ${formatMinorMoney(s.quote.amount_minor)}.\nالضريبة ضمن الإجمالي: ${formatMinorMoney(s.quote.tax_minor)}.\n`
     + 'السعر والتوفر يُراجعان عند إتمام الشراء في بيان؛ هذا العرض لا يحجز مقعدًا ولا ينشئ تسجيلًا أو دفعًا.\n'
-    + 'هل تريد رابط إتمام الشراء بهذه التفاصيل؟ رد بنعم، أو اذكر الدورة التي تريدها بدلًا منها.';
+    + (s.course.targetType === 'product' ? 'قد تُضاف رسوم الشحن في صفحة الإتمام؛ راجع المبلغ النهائي قبل الدفع.\n' : '')
+    + `هل تريد رابط إتمام الشراء بهذه التفاصيل؟ رد بنعم، أو اذكر ${label} ${s.course.targetType ? 'الذي تريده' : 'التي تريدها'} بدلًا منها.`;
 }
-const linkText = (q: any, s: Snapshot, receipt: ByaanCheckoutQuote) => `رابط إتمام الشراء [BC-${q.id}]\nالدورة: ${s.course.name}\n`
+const linkText = (q: any, s: Snapshot, receipt: ByaanCheckoutQuote) => `رابط إتمام الشراء [BC-${q.id}]\n${s.course.targetType === 'program' ? 'البرنامج' : s.course.targetType === 'product' ? 'المنتج' : 'الدورة'}: ${s.course.name}\n`
   + `الإجمالي وقت التحقق: ${formatMinorMoney(receipt.amount_minor)} (يتضمن ضريبة ${formatMinorMoney(receipt.tax_minor)}).\n`
   + `${receipt.checkout_url}\n\nراجع التفاصيل والسعر النهائي في بيان وأكمل الشراء بنفسك. إرسال الرابط لا يثبت الدفع أو التسجيل ولا يحجز مقعدًا.`;
 
@@ -82,8 +85,8 @@ export async function readByaanCheckoutContext(input: CheckoutIdentity) {
   return tx(async c => {
     await lockByaanSalesAuthority(c, input.merchantId); const source = await customer(c, input);
     const [catalog] = await c.execute<any[]>(`SELECT id AS productId,COALESCE(NULLIF(nameAr,''),name) AS name,sallaProductId AS reference FROM products
-      WHERE merchantId=? AND isActive=1 AND status='active' AND product_type='service' AND has_variants=0
-      AND registration_open=1 AND sallaProductId REGEXP '^byaan:[1-9][0-9]{0,14}$' ORDER BY id LIMIT 150`, [input.merchantId]);
+      WHERE merchantId=? AND isActive=1 AND status='active' AND product_type IN ('service','digital','physical') AND has_variants=0
+      AND registration_open=1 AND sallaProductId REGEXP '^byaan:((program|product):)?[1-9][0-9]{0,14}$' ORDER BY id LIMIT 150`, [input.merchantId]);
     return { ...source, catalog: catalog as Array<{ productId: number; name: string; reference: string }> };
   });
 }
@@ -99,7 +102,7 @@ function readAgreement(q: any) {
   const envelope = decode(q.external_snapshot), s = snapshotSchema.parse(envelope?.value);
   readByaanCheckoutQuote(s.quote, quoteInput(s.quote), s.tenantDomain, Date.parse(s.quote.quoted_at));
   if (digest(s) !== envelope.digest || digest(envelope.value) !== envelope.digest || s.merchantId !== q.merchant_id || s.conversationId !== q.conversation_id
-    || s.customerPhone !== q.customer_phone || s.sourceMessageId !== q.source_message_id || s.course.courseId !== s.quote.course_id
+    || s.customerPhone !== q.customer_phone || s.sourceMessageId !== q.source_message_id || (s.course.courseId !== s.quote.course_id || s.course.targetType !== s.quote.target_type)
     || (!s.quote.available && !(s.quote.requires_session && sessions(s.quote).length))
     || Number(q.total) !== s.quote.amount_minor / 100 || Number(q.tax_amount) !== s.quote.tax_minor / 100
     || Number(q.subtotal) !== (s.quote.amount_minor - s.quote.tax_minor) / 100 || digest(decode(q.items)) !== digest(lineItems(s))) throw Error('Agreement changed');
@@ -117,8 +120,24 @@ function readAgreement(q: any) {
   } else if (q.consent_message_id !== null || q.external_result !== null || q.execution_attempt_id !== null || q.execution_started_at !== null || q.execution_state !== 'ready') throw Error('Unexpected effect');
   return { snapshot: s, consent, receipt };
 }
+/** A verified offer reference for CRM classification, never payment or enrollment evidence. */
+export async function crmCheckoutReferenceForUnderstanding(db: PoolConnection, input: CheckoutIdentity, quotationId: number, ownershipVersion: number): Promise<string | null> {
+  const [rows] = await db.execute<any[]>('SELECT * FROM sales_quotations WHERE id=? AND merchant_id=? AND conversation_id=? AND customer_phone=?',
+    [quotationId, input.merchantId, input.conversationId, input.customerPhone]);
+  if (!rows[0]) return null;
+  try {
+    const { snapshot, receipt } = readAgreement(rows[0]);
+    if (snapshot.ownershipVersion !== ownershipVersion || snapshot.sourceMessageId >= input.incomingMessageId) return null;
+    const address = (receipt || snapshot.quote).checkout_url;
+    if (!address) return null;
+    const url = new URL(address);
+    const ref = z.string().uuid().safeParse(url.searchParams.get('crm_ref'));
+    return ref.success ? ref.data : null;
+  } catch { return null; }
+}
+
 function sameTerms(a: ByaanCheckoutQuote, b: ByaanCheckoutQuote) {
-  const terms = (q: ByaanCheckoutQuote) => ({ course: q.course_id, session: q.session_id, amount: q.amount_minor, tax: q.tax_minor,
+  const terms = (q: ByaanCheckoutQuote) => ({ target:q.target_type ?? 'course', course: q.course_id, session: q.session_id, amount: q.amount_minor, tax: q.tax_minor,
     currency: q.currency, url: q.checkout_url, available: q.available, requiresSession: q.requires_session, schedule: q.schedule,
     selected: q.sessions.find(v => String(v.id) === q.session_id) ?? null });
   return a.available && b.available && digest(terms(a)) === digest(terms(b));
@@ -143,7 +162,7 @@ async function verify(c: PoolConnection, input: CheckoutIdentity, quotationId: n
       || !await hasCheckoutOfferEvidence(c, { ...input, incomingMessageId: s.sourceMessageId }, parent.sourceMessageId,
         byaanCheckoutOfferText(parents[0].id, parent))) throw Error('Session source changed');
   }
-  if (digest(await currentByaanCourse(c, input.merchantId, s.course.productId)) !== digest(s.course)) throw Error('Catalog changed');
+  if (digest(await currentByaanCheckoutTarget(c, input.merchantId, s.course.productId)) !== digest(s.course)) throw Error('Catalog changed');
   if (input.incomingMessageId !== s.sourceMessageId && !await hasCheckoutOfferEvidence(c, input, s.sourceMessageId, byaanCheckoutOfferText(q.id, s))) throw Error('Offer not delivered');
   await assertExecution(input);
   return { ...a, q, source };
@@ -151,9 +170,9 @@ async function verify(c: PoolConnection, input: CheckoutIdentity, quotationId: n
 async function prepareContext(c: PoolConnection, input: CheckoutIdentity, productId: number, extraction?: Extraction, choice?: { quotationId: number; index: number | null }) {
   const authority = await lockByaanSalesAuthority(c, input.merchantId), source = await customer(c, input);
   if (isSalesRefusal(source.content)) throw Error('Customer declined');
-  const course = courseSchema.parse(await currentByaanCourse(c, input.merchantId, productId));
+  const course = courseSchema.parse(await currentByaanCheckoutTarget(c, input.merchantId, productId));
   if (extraction && (source.content !== extraction.sourceText || source.cutoff !== extraction.memoryCutoff
-    || course.productId !== extraction.product.productId || course.name !== extraction.product.name.trim() || `byaan:${course.courseId}` !== extraction.product.reference)) throw Error('Extraction changed');
+    || course.productId !== extraction.product.productId || course.name !== extraction.product.name.trim() || `byaan:${course.targetType ? course.targetType+':' : ''}${course.courseId}` !== extraction.product.reference)) throw Error('Extraction changed');
   const [bindings] = await c.execute<any[]>('SELECT tenant_domain FROM byaan_connections WHERE merchant_id=?', [input.merchantId]);
   let selectedFrom: Snapshot['selectedFrom'] = null;
   if (choice) {
@@ -184,7 +203,7 @@ export async function prepareByaanCheckoutOffer(input: CheckoutIdentity, product
   if (replay) return replay;
   const base = await tx(c => prepareContext(c, input, productId, extraction, choice));
   const recheck = () => tx(async c => { if (digest(await prepareContext(c, input, productId, extraction, choice)) !== digest(base)) throw Error('Selection changed'); });
-  const result = await getByaanCheckoutQuote(input.merchantId, { courseId: base.course.courseId, ...(base.selectedFrom ? { sessionId: base.selectedFrom.sessionId } : {}) }, recheck);
+  const result = await getByaanCheckoutQuote(input.merchantId, { courseId: base.course.courseId, ...(base.course.targetType ? {targetType:base.course.targetType} : {}), ...(base.selectedFrom ? { sessionId: base.selectedFrom.sessionId } : {}) }, recheck);
   if (!result.success || (!result.quote.available && !(result.quote.requires_session && sessions(result.quote).length))) throw Error('Checkout unavailable');
   return tx(async c => {
     if (digest(await prepareContext(c, input, productId, extraction, choice)) !== digest(base)) throw Error('Selection superseded');

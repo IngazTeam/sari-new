@@ -13,6 +13,7 @@ export type ReplyPlan = {
   conversationId: number;
   incomingMessageId?: number;
   ownershipVersion?: number;
+  crmContext?: import('../integrations/byaan-crm-context').CrmContextProof;
   effects: SendMerchantWhatsAppInput[];
 };
 
@@ -46,7 +47,9 @@ export function buildReplyPlan(input: {
       mediaUrl: media.url, text: media.caption, fileName: media.fileName,...media.promotionGuard?{promotionGuard:media.promotionGuard}:{} });
   }
   if (!effects.length) throw new Error('Empty reply plan');
-  return { version: 2, conversationId: input.conversationId, incomingMessageId: input.incomingMessageId, ownershipVersion: input.ownershipVersion ?? 0, effects };
+  const context=currentInboundExecution();
+  const proof=context?.merchantId===input.merchantId&&context.crmContext?.conversation_id===input.conversationId?context.crmContext:undefined;
+  return { version: 2, conversationId: input.conversationId, incomingMessageId: input.incomingMessageId, ownershipVersion: input.ownershipVersion ?? 0, effects,...(proof?{crmContext:proof}:{}) };
 }
 
 export async function humanOwnsConversation(merchantId: number, conversationId: number): Promise<boolean> {
@@ -84,7 +87,7 @@ export async function dispatchReplyPlan(plan: ReplyPlan, delayMs = 0): Promise<'
       return 'human_takeover';
     }
     const replyGuard = { conversationId: plan.conversationId, incomingMessageId: plan.incomingMessageId, version: plan.ownershipVersion ?? 0,
-      reservationDigest: ordinaryReplyDigest(plan) };
+      reservationDigest: ordinaryReplyDigest(plan), ...(plan.crmContext?{crmContext:plan.crmContext}:{}) };
     const { canSendConversationReply } = await import('../ai/conversation-handoff');
     if (!await canSendConversationReply((await getPool())!, effect.merchantId, replyGuard, effect.to)) {
       await finishInteractionDelivery(plan, false); return 'human_takeover';

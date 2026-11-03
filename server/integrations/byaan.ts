@@ -1,3 +1,4 @@
+import type { PoolConnection } from 'mysql2/promise';
 /**
  * Byaan Integration — ربط بيان كمنصة تدريبية
  * 
@@ -357,6 +358,7 @@ export async function syncTrainees(
   merchantId: number,
   trainees: ByaanTrainee[],
   mode: 'append' | 'replace' = 'append',
+  transaction?: PoolConnection,
 ): Promise<ByaanTraineeSyncResult> {
   if (!Number.isSafeInteger(merchantId) || merchantId <= 0) {
     throw new Error('Invalid merchant for Byaan trainee sync');
@@ -431,9 +433,9 @@ export async function syncTrainees(
   const dbConn = await getPool();
   if (!dbConn) throw new Error('Byaan data unavailable');
 
-  const connection = await dbConn.getConnection();
+  const connection = transaction ?? await dbConn.getConnection();
   try {
-    await connection.beginTransaction();
+    if (!transaction) await connection.beginTransaction();
     const [merchantRows] = await connection.execute(
       `SELECT id FROM merchants WHERE id = ? LIMIT 1 FOR UPDATE`,
       [merchantId],
@@ -486,13 +488,13 @@ export async function syncTrainees(
       archived = Number((result as any).affectedRows || 0);
     }
 
-    await connection.commit();
+    if (!transaction) await connection.commit();
     return { created, updated, archived, linked: 0 };
   } catch (error) {
-    await connection.rollback();
+    if (!transaction) await connection.rollback();
     throw error;
   } finally {
-    connection.release();
+    if (!transaction) connection.release();
   }
 }
 
@@ -566,6 +568,7 @@ export async function syncByaanFaqs(
   merchantId: number,
   faqs: { id?: string; question: string; answer: string; category?: string }[],
   mode: 'append' | 'replace' = 'append',
+  transaction?: PoolConnection,
 ): Promise<{ created: number; updated: number; removed: number }> {
   if (!Number.isSafeInteger(merchantId) || merchantId <= 0) {
     throw new Error('Invalid merchant for Byaan FAQ sync');
@@ -612,9 +615,9 @@ export async function syncByaanFaqs(
     });
   }
 
-  const connection = await dbConn.getConnection();
+  const connection = transaction ?? await dbConn.getConnection();
   try {
-    await connection.beginTransaction();
+    if (!transaction) await connection.beginTransaction();
     const [merchantRows] = await connection.execute(
       `SELECT id FROM merchants WHERE id = ? LIMIT 1 FOR UPDATE`,
       [merchantId],
@@ -663,13 +666,13 @@ export async function syncByaanFaqs(
       removed = Number((result as any).affectedRows || 0);
     }
 
-    await connection.commit();
+    if (!transaction) await connection.commit();
     return { created, updated, removed };
   } catch (error) {
-    await connection.rollback();
+    if (!transaction) await connection.rollback();
     throw error;
   } finally {
-    connection.release();
+    if (!transaction) connection.release();
   }
 }
 
@@ -949,7 +952,9 @@ async function callByaanApi(
   const timestamp = Math.floor(Date.now() / 1000);
   const deliveryId = operationDeliveryId ?? crypto.randomUUID();
 
+  const signatureVersion = endpoint === '/checkout-quote' && data?.crm_context ? '2' as const : '1' as const;
   const headers: Record<string, string> = {
+    'X-Sari-Signature-Version': signatureVersion,
     'Content-Type': 'application/json',
     'Accept': 'application/json',
     'X-Sari-Timestamp': String(timestamp),
@@ -962,6 +967,7 @@ async function callByaanApi(
     deliveryId,
     method,
     path: `/api/sari${endpoint}`,
+    version: signatureVersion,
     tenantDomain,
     rawBody,
   });
@@ -1022,13 +1028,18 @@ export async function getByaanHealth(merchantId: number): Promise<{ success: boo
 }
 
 /** Public checkout invitation only; never an enrollment, invoice or payment acknowledgement. */
-export async function getByaanCheckoutQuote(merchantId: number, input: { courseId: string; sessionId?: string }, beforeDispatch?: (connection: unknown) => Promise<void>) {
+export async function getByaanCheckoutQuote(merchantId: number, input: { courseId: string; sessionId?: string; targetType?: 'program' | 'product' }, beforeDispatch?: (connection: unknown) => Promise<void>) {
   const parsed = byaanCheckoutInput.safeParse(input);
   if (!byaanMerchantId.safeParse(merchantId).success || !parsed.success) return { success: false as const };
   const connection = await getByaanConnection(merchantId);
   if (!connection?.is_active || !connection.verified_at) return { success: false as const };
+  const {currentInboundExecution}=await import('../messaging/inbound-context');
+  const execution=currentInboundExecution();
+  const proof=execution?.merchantId===merchantId?execution.crmContext:undefined;
   const result = await callByaanApi(merchantId, 'POST', '/checkout-quote', {
-    course_id: parsed.data.courseId, ...(parsed.data.sessionId ? { session_id: parsed.data.sessionId } : {}),
+    ...(parsed.data.targetType ? { target_type: parsed.data.targetType, target_id: parsed.data.courseId, ...(parsed.data.sessionId ? { selection_id: parsed.data.sessionId } : {}) } : { course_id: parsed.data.courseId, ...(parsed.data.sessionId ? { session_id: parsed.data.sessionId } : {}) }),
+    ...(proof?{crm_context:{request_id:crypto.randomUUID(),merchant_id:String(merchantId),conversation_id:`conv_${proof.conversation_id}`,
+      context_reference:proof.reference,binding_version:proof.binding_version,ownership_version:proof.ownership_version}}:{}),
   }, beforeDispatch);
   if (!result.success) return { success: false as const };
   try {

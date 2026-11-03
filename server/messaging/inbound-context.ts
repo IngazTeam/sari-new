@@ -11,6 +11,7 @@ export type InboundExecution = {
   assertOwned: () => Promise<void>;
   sendOrdinal: number;
   uncertainEffect?: boolean;
+  crmContext?: import('../integrations/byaan-crm-context').CrmContextProof;
 };
 const execution = new AsyncLocalStorage<InboundExecution>();
 export const currentInboundExecution = () => execution.getStore();

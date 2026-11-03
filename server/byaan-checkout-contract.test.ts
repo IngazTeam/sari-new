@@ -28,4 +28,15 @@ describe('Byaan live checkout invitation contract', () => {
     expect(readByaanCheckoutQuote({ ...fixture, session_id: null, requires_session: true, available: false, checkout_url: null },
       { courseId: '17' }, 'academy.example.com').requires_session).toBe(true);
   });
+  it('accepts only the exact server-issued attribution reference in the checkout URL', () => {
+    const reference = '8b047701-dca2-43ad-a8d6-afafad57fef8';
+    const quote = {...fixture,crm_reference:reference,checkout_url:fixture.checkout_url+'&crm_ref='+reference};
+    expect(readByaanCheckoutQuote(quote,input,'academy.example.com').crm_reference).toBe(reference);
+    for(const patch of [{crm_reference:undefined},{crm_reference:'not-a-reference'},
+      {checkout_url:fixture.checkout_url},{checkout_url:quote.checkout_url+'&crm_ref='+reference},
+      {checkout_url:fixture.checkout_url+'&crm_ref=0b047701-dca2-43ad-a8d6-afafad57fef8'}]) {
+      expect(()=>readByaanCheckoutQuote({...quote,...patch},input,'academy.example.com')).toThrow();
+    }
+    expect(byaanCheckoutInput.safeParse({...input,crm_context:{reference}}).success).toBe(false);
+  });
 });

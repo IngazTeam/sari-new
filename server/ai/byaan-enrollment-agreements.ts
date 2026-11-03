@@ -96,7 +96,7 @@ export async function currentByaanCourse(c: PoolConnection, merchantId: number, 
     WHERE p.id=? AND p.merchantId=? FOR SHARE`, [id.parse(productId), merchantId]);
   const p = rows[0];
   if (rows.length !== 1 || p.isActive !== 1 || p.status !== 'active' || p.product_type !== 'service'
-    || p.has_variants !== 0 || p.registration_open !== 1 || !p.sallaProductId?.startsWith('byaan:')) throw Error('Course unavailable');
+    || p.has_variants !== 0 || p.registration_open !== 1 || (!p.sallaProductId?.startsWith('byaan:') || p.sallaProductId.slice(6).includes(':'))) throw Error('Course unavailable');
   const now = databaseTimeEpoch(p.checked_at), synced = databaseTimeEpoch(p.lastSyncedAt), verified = databaseTimeEpoch(p.connection_verified_at);
   if (![now, synced, verified].every(Number.isFinite) || synced < verified || synced < now - 86400000 || synced > now + 300000) throw Error('Catalog sync unavailable');
   const count = z.number().int().nonnegative().parse(p.enrolled_count);

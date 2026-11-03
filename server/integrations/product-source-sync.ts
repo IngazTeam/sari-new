@@ -1,3 +1,4 @@
+import type { PoolConnection } from 'mysql2/promise';
 import { getPool } from '../db';
 import { assertRuntimeSchema } from '../db/schema-readiness';
 import {
@@ -20,6 +21,7 @@ export async function syncExternalProducts(
   products: unknown,
   mode: ExternalProductSyncMode,
   source: ExternalProductSource,
+  transaction?: PoolConnection,
 ): Promise<ExternalProductSyncResult> {
   if (!Number.isSafeInteger(merchantId) || merchantId <= 0) {
     throw new Error('Invalid merchant for external product sync');
@@ -37,9 +39,9 @@ export async function syncExternalProducts(
   const pool = await getPool();
   if (!pool) throw new Error('Product data unavailable');
 
-  const connection = await pool.getConnection();
+  const connection = transaction ?? await pool.getConnection();
   try {
-    await connection.beginTransaction();
+    if (!transaction) await connection.beginTransaction();
     const [merchantRows] = await connection.execute(
       'SELECT id FROM merchants WHERE id = ? LIMIT 1 FOR UPDATE',
       [merchantId],
@@ -109,12 +111,12 @@ export async function syncExternalProducts(
       archived = Number((result as { affectedRows?: number }).affectedRows || 0);
     }
 
-    await connection.commit();
+    if (!transaction) await connection.commit();
     return { created, updated, archived };
   } catch (error) {
-    await connection.rollback();
+    if (!transaction) await connection.rollback();
     throw error;
   } finally {
-    connection.release();
+    if (!transaction) connection.release();
   }
 }

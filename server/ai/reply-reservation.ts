@@ -49,6 +49,8 @@ export async function canDispatchConversationReply(input: SendMerchantWhatsAppIn
   const guard = input.replyGuard;
   if (!guard?.incomingMessageId || input.retryFailed || input.salesReplyGuard) return false;
   try {
+    const {validateCrmReplyContext}=await import('../integrations/byaan-crm-context');
+    if(!await validateCrmReplyContext(input.merchantId,guard.conversationId,guard.crmContext))return false;
     await assertReplyUsageSchema();
     return await checkoutTransaction(async c => {
       await lockReplySource(c, input.merchantId, guard.conversationId, guard.incomingMessageId!);
@@ -70,6 +72,7 @@ export async function canDispatchConversationReply(input: SendMerchantWhatsAppIn
       const matches = row?.reply_origin === 'ordinary' && row.state === 'waiting_delivery' && row.reply_digest === digest
         && ordinaryReplyDigest(plan) === digest && row.reply_text === ordinaryReplyText(plan) && plan.conversationId === guard.conversationId
         && plan.incomingMessageId === guard.incomingMessageId && plan.ownershipVersion === guard.version
+        && policyArtifactDigest(plan.crmContext??null)===policyArtifactDigest(guard.crmContext??null)
         && plan.effects.some(e => policyArtifactDigest(e) === policyArtifactDigest(normalized));
       if (!matches) return false;
       assertReplyMediaProvenance(plan);

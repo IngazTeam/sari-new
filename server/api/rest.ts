@@ -565,6 +565,33 @@ sariApiRouter.use(apiKeyPermissionMiddleware);
 sariPlatformRouter.use(platformAuthMiddleware);
 sariPlatformRouter.use(byaanTenantSignatureMiddleware);
 
+// Signed tenant scope is established above; request bodies cannot select a merchant.
+sariPlatformRouter.get('/merchant/crm/capabilities', async (req: PlatformRequest, res: Response) => {
+  if (!req.tenantMerchant) return merchantNotFound(res);
+  try { return res.json(await (await import('../integrations/byaan-crm-bridge')).crmCapabilities(req.tenantMerchant.id)); }
+  catch { return res.status(503).json({ error: 'crm_bridge_unavailable' }); }
+});
+sariPlatformRouter.put('/merchant/crm/bridge', async (req: PlatformRequest, res: Response) => {
+  if (!req.tenantMerchant) return merchantNotFound(res);
+  try { return res.json(await (await import('../integrations/byaan-crm-bridge')).configureCrmBridge(req.tenantMerchant.id, req.body)); }
+  catch { return res.status(409).json({ error: 'crm_bridge_changed' }); }
+});
+sariPlatformRouter.post('/merchant/crm/command', async (req: PlatformRequest, res: Response) => {
+  if (!req.tenantMerchant) return merchantNotFound(res);
+  try { return res.json(await (await import('../integrations/byaan-crm-bridge')).executeCrmCommand(req.tenantMerchant.id, req.body)); }
+  catch { return res.status(409).json({ error: 'crm_command_changed' }); }
+});
+sariPlatformRouter.post('/merchant/crm/result', async (req: PlatformRequest, res: Response) => {
+  if (!req.tenantMerchant) return merchantNotFound(res);
+  try { return res.json(await (await import('../integrations/byaan-crm-bridge')).acceptCrmPurchaseResult(req.tenantMerchant.id, req.body)); }
+  catch { return res.status(409).json({ error: 'crm_result_changed' }); }
+});
+sariPlatformRouter.post('/merchant/crm/reply', async (req: PlatformRequest, res: Response) => {
+  if (!req.tenantMerchant) return merchantNotFound(res);
+  try { return res.json(await (await import('../integrations/byaan-crm-reply')).enqueueCrmReply(req.tenantMerchant.id, req.body)); }
+  catch { return res.status(409).json({ error: 'crm_reply_changed' }); }
+});
+
 // ── GET /api/v1/me — Merchant info ──────────────────────────
 sariApiRouter.get('/me', (req: AuthenticatedRequest, res: Response) => {
   const m = req.merchant;
@@ -1276,6 +1303,20 @@ function respondToInstanceMutationError(res: Response, error: unknown) {
 // Platform Sync Endpoints — X-Platform-Key authenticated
 // (Byaan sends data → Sari stores locally)
 // ════════════════════════════════════════════════════════════════
+
+// Staged snapshots keep every page invisible until an authenticated final acknowledgement.
+sariPlatformRouter.post('/sync/snapshots/:resource', async (req: PlatformRequest, res: Response) => {
+  if (!req.tenantMerchant) return merchantNotFound(res);
+  const limited = respondToDistributedLimit(res, await checkSyncLimit('snapshot:' + req.tenantMerchant.id), 'Sync rate limit exceeded', 'تجاوزت حد المزامنة');
+  if (limited) return limited;
+  try {
+    const { acceptByaanSnapshot } = await import('../integrations/byaan-sync-snapshot');
+    return res.json(await acceptByaanSnapshot(req.tenantMerchant.id, String(req.tenantDomain), String(req.params.resource), req.body));
+  } catch (error: any) {
+    const status = error?.name === 'ProductSyncValidationError' || error?.name === 'ByaanSyncValidationError' ? 422 : [403,409,422,503].includes(error?.status) ? error.status : 503;
+    return res.status(status).json({error: 'Snapshot not completed', errorAr: 'لم تكتمل المزامنة، راجع الدفعات ثم أعد المحاولة'});
+  }
+});
 
 // ── POST /api/v1/platform/sync/products — Sync products via Platform Key ──
 sariPlatformRouter.post('/sync/products', async (req: PlatformRequest, res: Response) => {

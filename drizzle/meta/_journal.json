@@ -1457,6 +1457,34 @@
       "when": 1795392000069,
       "tag": "0207_loyalty_action_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 208,
+      "version": "5",
+      "when": 1795392000070,
+      "tag": "0208_byaan_crm_bridge",
+      "breakpoints": true
+    },
+    {
+      "idx": 209,
+      "version": "5",
+      "when": 1795392000080,
+      "tag": "0209_byaan_crm_purchase_results",
+      "breakpoints": true
+    },
+    {
+      "idx": 210,
+      "version": "5",
+      "when": 1795392000090,
+      "tag": "0210_byaan_crm_replies",
+      "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "5",
+      "when": 1795392000100,
+      "tag": "0211_byaan_sync_snapshots",
+      "breakpoints": true
     }
   ]
 }

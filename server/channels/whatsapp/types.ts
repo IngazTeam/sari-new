@@ -59,6 +59,7 @@ export type SendMerchantWhatsAppInput = WhatsAppSendRequest & {
   onboardingGuard?: { version:number };
   coachingGuard?: { questionId: number };
   staffReplyGuard?: { id:number; basisDigest:string };
+  crmReplyGuard?: { id:number; digest:string };
   staffVoiceGuard?: { id:number; basisDigest:string };
   staffCompatibilityGuard?: { id:number; basisDigest:string };
   staffCompatibilityVoiceGuard?: { id:number; basisDigest:string };

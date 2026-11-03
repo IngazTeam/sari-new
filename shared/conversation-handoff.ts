@@ -12,6 +12,8 @@ const fact = z.object({ field: z.enum(memoryFields), value: z.unknown(), kind: z
 });
 const message = z.object({ id, role: z.string().max(32).nullable(), text: z.string(), at }).strict();
 export const handoffSummary = z.object({
+  crmGoal: z.object({title:z.string().max(200),state:z.enum(['open','closed'])}).strict().nullable().optional(),
+  purchaseFacts:z.array(z.object({reference:z.string().uuid(),revision:z.number().int().positive(),state:z.enum(['paid','free','refunded','partially_refunded','partially_paid','unpaid','processing','review']),fulfilled:z.boolean()}).strict()).max(5).optional(),
   conversationId: id, version: revision, lastMessageId: revision, humanOwned: z.boolean(), expiresAt: at.nullable(),
   dealStage: z.string().nullable(), lossReason: z.string().nullable(), facts: z.array(fact).max(memoryFields.length),
   messages: z.array(message.extend({ text: z.string().max(600) }).strict()).max(20),

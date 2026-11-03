@@ -110,6 +110,12 @@ export function startCronJobs() {
     }
   });
 
+  // Abandoned encrypted collection pages expire after one hour, even without a later sync.
+  cron.schedule("*/5 * * * *", async () => {
+    try { await (await import("./integrations/byaan-sync-snapshot")).purgeExpiredByaanSnapshots(); }
+    catch { console.error("[Cron] Byaan snapshot retention unavailable; next batch will retry"); }
+  });
+
   // Preserve the existing 90-day summary-feed policy outside all page reads.
   // Bounded to 500 records per run; only the primary worker starts these jobs.
   cron.schedule("23,53 * * * *", async () => {

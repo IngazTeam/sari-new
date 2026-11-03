@@ -1335,12 +1335,17 @@ export class DuplicateMessageError extends Error {
   }
 }
 
-export async function createMessage(message: InsertMessage): Promise<Message | undefined> {
+export async function createMessage(message: InsertMessage & { crmPurpose?: 'sales' | 'service' }): Promise<Message | undefined> {
   const db = await getDb();
   if (!db) return undefined;
 
   try {
-    const result = await db.insert(messages).values({ ...message, senderType: message.senderType || (message.direction === 'incoming' ? 'customer' : 'unknown') });
+    const { crmPurpose, ...fields } = message;
+    const result = await db.transaction(async tx => {
+      const inserted = await tx.insert(messages).values({ ...fields, senderType: message.senderType || (message.direction === 'incoming' ? 'customer' : 'unknown') });
+      if (crmPurpose) await (await import('./integrations/byaan-crm-message')).markCrmMessage(tx, Number(inserted[0].insertId), message.conversationId, crmPurpose);
+      return inserted;
+    });
     const insertedId = Number((result[0] as any).insertId);
 
     // Update conversation's lastMessageAt
