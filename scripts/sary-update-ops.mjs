@@ -90,8 +90,10 @@ export async function verifyPublic(sha, token, options) {
   for (const lang of ['ar', 'en']) {
     await probe(`https://sary.live/?lang=${lang}&release=${token}`, async response => {
       const html = await response.text();
+      const hasMainMarker = html.includes('central-main')
+        || (html.includes('central-site') && html.includes('<main id="main">'));
       if (!new RegExp(`<html\\b[^>]*\\blang=["']${lang}["']`, 'i').test(html)
-        || !html.includes('central-main')) throw new Error('PUBLIC_PAGE_NOT_READY');
+        || !hasMainMarker) throw new Error('PUBLIC_PAGE_NOT_READY');
     }, options);
   }
 }

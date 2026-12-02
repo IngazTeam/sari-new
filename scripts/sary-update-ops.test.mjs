@@ -118,6 +118,17 @@ test('public validation requires the unique deployment marker and both language 
   assert.equal(urls[0], `https://sary.live/_deploy/${token}.json`);
   assert.ok(urls[1].includes('lang=ar'));
   assert.ok(urls[2].includes('lang=en'));
+
+  // Also verify current central-site landing markup (<main id="main">)
+  await verifyPublic(sha, token, {
+    pause: async () => {},
+    attempts: 1,
+    fetchImpl: async url => ({
+      ok: true,
+      json: async () => ({ sha, token }),
+      text: async () => `<html lang="${new URL(url).searchParams.get('lang')}" class="central-page"><div class="central-site"><main id="main"></main></div></html>`,
+    }),
+  });
 });
 
 test('a stale proxy marker or wrong-language page fails public verification', async () => {
