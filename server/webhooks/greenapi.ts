@@ -1457,7 +1457,7 @@ export async function handleGreenAPIWebhook(
         if (botSettings.outOfHoursMessage) {
           await sendResponseWithDelay({
             idempotencyKey: whatsAppEffectKey(instance.merchantId, instance.instanceId, oohMsg!.id, 'out_of_hours'),
-            customerPhone: replyTarget,
+            customerPhone: groupChatId || customerPhone,
             message: botSettings.outOfHoursMessage,
             delayMs: 1000,
             instanceId: instance.instanceId,
@@ -1616,12 +1616,13 @@ export async function handleGreenAPIWebhook(
           import('../whatsapp'),
           import('../messaging/human-presence'),
         ]);
+        const typingTarget = groupChatId || customerPhone;
         const greenApiUrl = resolveGreenApiBaseUrl(instance.apiUrl);
         void readGreenChatWithCredentials(
           instance.instanceId,
           instance.token,
           greenApiUrl,
-          replyTarget,
+          typingTarget,
           payload.idMessage
         ).catch(() => {});
         heartbeat = createGreenTypingHeartbeat(
@@ -1629,7 +1630,7 @@ export async function handleGreenAPIWebhook(
             instance.instanceId,
             instance.token,
             greenApiUrl,
-            replyTarget,
+            typingTarget,
             { typingTime: 15000, typingType: 'text' }
           ),
           12_000
@@ -1928,7 +1929,7 @@ export async function handleGreenAPIWebhook(
       const replyPlan = buildReplyPlan({
         merchantId: instance.merchantId, instanceId: instance.id, providerAccount: instance.instanceId,
         eventId: payload.idMessage, conversationId, incomingMessageId: incomingMsgId, ownershipVersion: replyOwnershipVersion,
-        to: replyTarget, text: response, welcome: plannedWelcome, media: richReply.media,
+        to: groupChatId || customerPhone, text: response, welcome: plannedWelcome, media: richReply.media,
         humanMultiBubble: !groupChatId,
       });
       dispatchedEffectKeys = replyPlan.effects.map(e => e.idempotencyKey).filter(Boolean);
