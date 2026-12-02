@@ -1951,10 +1951,14 @@ export async function handleGreenAPIWebhook(
         : undefined;
       const delivery = await dispatchReplyPlan(replyPlan, deliveryDelayMs, {
         humanPacing: !groupChatId,
+        allowScheduledDispatch: !groupChatId,
+        responseText: response,
+        typingTarget: replyTarget,
         ...(onBeforeBubble ? { onBeforeBubble } : {}),
       });
       if (delivery === 'human_takeover') return { success: true, message: 'Human takeover suppressed pending reply' };
       if (delivery === 'reply_reserved') return { success: true, message: 'Another reply owns this incoming message; pending reply suppressed' };
+      if (delivery === 'scheduled') return { success: true, message: 'Reply scheduled for non-blocking paced delivery' };
     } finally {
       heartbeat?.stop();
     }

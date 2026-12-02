@@ -19,10 +19,17 @@ const hash = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify
 const json = (value: any) => typeof value === 'string' ? JSON.parse(value) : value;
 
 export async function assertInboundSchema() {
-  await assertRuntimeSchema('durable WhatsApp ingress', [{
-    table: 'whatsapp_inbound_jobs', columns: ['lease_token', 'reply_plan_json', 'partition_key'],
-    uniqueIndexes: [{ name: 'uq_inbound_event', columns: ['event_key'] }],
-  }]);
+  await assertRuntimeSchema('durable WhatsApp ingress', [
+    {
+      table: 'whatsapp_inbound_jobs', columns: ['lease_token', 'reply_plan_json', 'partition_key'],
+      uniqueIndexes: [{ name: 'uq_inbound_event', columns: ['event_key'] }],
+    },
+    {
+      table: 'whatsapp_scheduled_replies',
+      columns: ['partition_key', 'reply_plan_json', 'effect_index', 'next_dispatch_at', 'lease_token', 'status'],
+      uniqueIndexes: [{ name: 'uq_scheduled_reply_event', columns: ['event_key'] }],
+    },
+  ]);
 }
 async function requirePool() {
   const pool = await getPool();
@@ -117,6 +124,9 @@ export async function claimInbound(merchantId?: number): Promise<InboundJob | nu
        WHERE j.status = 'pending' ${merchantId === undefined ? '' : 'AND j.merchant_id = ?'} AND NOT EXISTS (
          SELECT 1 FROM whatsapp_inbound_jobs earlier WHERE earlier.partition_key = j.partition_key
          AND earlier.id < j.id AND earlier.status IN ('pending','running','review'))
+       AND NOT EXISTS (
+         SELECT 1 FROM whatsapp_scheduled_replies sr WHERE sr.partition_key = j.partition_key
+         AND sr.status IN ('scheduled','sending','review'))
        ORDER BY j.id LIMIT 1 FOR UPDATE SKIP LOCKED`, merchantId === undefined ? [] : [merchantId],
     );
     if (!rows.length) { await connection.commit(); return null; }

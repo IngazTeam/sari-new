@@ -1,4 +1,4 @@
-import { mysqlTable, mysqlEnum, int, bigint, varchar, char, text, mediumtext, timestamp, datetime, tinyint, decimal, date, index, uniqueIndex, primaryKey, foreignKey, check, json } from "drizzle-orm/mysql-core"
+import { mysqlTable, mysqlEnum, int, bigint, varchar, char, text, mediumtext, longtext, timestamp, datetime, tinyint, decimal, date, index, uniqueIndex, primaryKey, foreignKey, check, json } from "drizzle-orm/mysql-core"
 import { sql, InferSelectModel, InferInsertModel } from "drizzle-orm"
 export * from './tenant-notification-schema';
 
@@ -5414,4 +5414,33 @@ export const merchantCampaignProposals = mysqlTable('merchant_campaign_proposals
 }, table => [
   uniqueIndex('uq_merchant_campaign_proposal').on(table.merchantId, table.proposalKey),
   index('idx_merchant_campaign_proposals_status').on(table.merchantId, table.status, table.createdAt),
+]);
+
+export const whatsappScheduledReplies = mysqlTable('whatsapp_scheduled_replies', {
+  id: bigint({ mode: 'number', unsigned: true }).autoincrement().primaryKey(),
+  merchantId: int('merchant_id').notNull(),
+  instanceId: int('instance_id').notNull(),
+  conversationId: int('conversation_id').notNull(),
+  incomingMessageId: int('incoming_message_id'),
+  inboundJobId: bigint('inbound_job_id', { mode: 'number', unsigned: true }),
+  partitionKey: char('partition_key', { length: 64 }).notNull(),
+  eventKey: varchar('event_key', { length: 255 }).notNull(),
+  replyPlanJson: json('reply_plan_json').notNull(),
+  responseText: longtext('response_text').notNull(),
+  typingTarget: varchar('typing_target', { length: 191 }),
+  effectIndex: int('effect_index', { unsigned: true }).notNull().default(0),
+  humanPacing: tinyint('human_pacing').notNull().default(1),
+  status: mysqlEnum('status', ['scheduled', 'sending', 'completed', 'suppressed', 'review']).notNull().default('scheduled'),
+  nextDispatchAt: datetime('next_dispatch_at', { mode: 'string', fsp: 3 }).notNull(),
+  leaseToken: char('lease_token', { length: 36 }),
+  leaseUntil: datetime('lease_until', { mode: 'string', fsp: 3 }),
+  attempts: int('attempts', { unsigned: true }).notNull().default(0),
+  lastError: varchar('last_error', { length: 255 }),
+  createdAt: timestamp('created_at', { mode: 'string' }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { mode: 'string' }).defaultNow().onUpdateNow().notNull(),
+}, table => [
+  uniqueIndex('uq_scheduled_reply_event').on(table.eventKey),
+  index('idx_scheduled_reply_due').on(table.status, table.nextDispatchAt),
+  index('idx_scheduled_reply_partition').on(table.partitionKey, table.status),
+  index('idx_scheduled_reply_merchant_conv').on(table.merchantId, table.conversationId, table.status),
 ]);

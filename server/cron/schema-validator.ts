@@ -124,7 +124,7 @@ export const CRITICAL_SCHEMA_REQUIREMENTS: readonly SchemaRequirement[] = [
   { table: 'campaign_dispatch_rate_limits', columns: ['merchant_id', 'window_started_at', 'reserved_count'] },
   { table: 'occasion_campaigns', columns: ['campaign_id', 'merchantId', 'occasionType', 'year', 'enabled', 'status'] },
   { table: 'merchant_onboarding_answers' },
-  { table: 'session_contexts', columns: ['version'] }, { table: 'whatsapp_inbound_jobs', columns: ['lease_token', 'reply_plan_json', 'partition_key'] }, { table: 'sari_coaching_sessions' }, { table: 'sari_coaching_questions' },
+  { table: 'session_contexts', columns: ['version'] }, { table: 'whatsapp_inbound_jobs', columns: ['lease_token', 'reply_plan_json', 'partition_key'] }, { table: 'whatsapp_scheduled_replies', columns: ['partition_key', 'reply_plan_json', 'effect_index', 'next_dispatch_at', 'lease_token', 'status'], uniqueIndexes: [{ name: 'uq_scheduled_reply_event', columns: ['event_key'] }] }, { table: 'sari_coaching_sessions' }, { table: 'sari_coaching_questions' },
   { table: 'ai_learning_analysis_jobs', columns: ['source_digest','claim_token','response_hash','recovery_token','recovery_lease_until','recovery_next_at','recovery_attempts','recovery_last_error','recovered_at','ai_reservation_key','provider_receipt'] },
   { table: 'ai_learning_policy_reviews', columns: ['merchant_id','proposal_id','revision','request_id','payload_digest','source_digest','suite_digest','assessment'],
     uniqueIndexes: [{ name: 'uq_learning_review_request', columns: ['merchant_id','request_id'] },

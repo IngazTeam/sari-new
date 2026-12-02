@@ -57,6 +57,8 @@ export async function startInboundWorker() {
     stops.push(await startDashboardVoiceRecoveryWorker());
     const { startAiBudgetAlertWorker } = await import('../ai/budget-alerts');
     stops.push(await startAiBudgetAlertWorker());
+    const { startScheduledReplyWorker } = await import('./scheduled-reply-worker');
+    stops.push(await startScheduledReplyWorker({ concurrency: 6, primaryWorker }));
     let nextRetentionAt = 0;
     const stopPump = startInboundPump({
       concurrency,

@@ -8,6 +8,7 @@ import { stageInteraction, finishInteractionDelivery } from '../ai/interaction-j
 import { ReplyReservationConflict, ordinaryReplyDigest } from '../ai/reply-reservation';
 import { assertReplyMediaProvenance } from './reply-media-provenance';
 import { splitIntoHumanBubbles } from './human-presence';
+import { enqueueScheduledReply, isScheduledReplyWorkerActive } from './scheduled-reply-worker';
 
 export type ReplyPlan = {
   version: 1 | 2;
@@ -94,13 +95,16 @@ export async function humanOwnsConversation(merchantId: number, conversationId: 
 export type ReplyDispatchOptions = {
   humanPacing?: boolean;
   onBeforeBubble?: () => Promise<void> | void;
+  allowScheduledDispatch?: boolean;
+  responseText?: string;
+  typingTarget?: string | null;
 };
 
 export async function dispatchReplyPlan(
   plan: ReplyPlan,
   delayMsOrOptions: number | ReplyDispatchOptions = 0,
   maybeOptions?: ReplyDispatchOptions,
-): Promise<'sent' | 'human_takeover' | 'reply_reserved'> {
+): Promise<'sent' | 'scheduled' | 'human_takeover' | 'reply_reserved'> {
   const delayMs = typeof delayMsOrOptions === 'number' ? delayMsOrOptions : 0;
   const options = typeof delayMsOrOptions === 'object' ? delayMsOrOptions : maybeOptions;
   await persistInboundReplyPlan(plan);
@@ -112,9 +116,38 @@ export async function dispatchReplyPlan(
     await finishInteractionDelivery(plan, false); return 'human_takeover';
   }
   const delay = Math.max(0, Math.min(60_000, delayMs));
-  if (delay) await new Promise(resolve => setTimeout(resolve, delay));
   const textEffectCount = plan.effects.filter(e => e.kind === 'text').length;
   const allowInterBubblePacing = delay > 0 || Boolean(options?.humanPacing);
+  const execution = currentInboundExecution();
+  if (
+    options?.allowScheduledDispatch
+    && isScheduledReplyWorkerActive()
+    && (delay > 0 || (allowInterBubblePacing && textEffectCount > 1))
+    && execution
+  ) {
+    await execution.assertOwned();
+    if (await humanOwnsConversation(plan.effects[0].merchantId, plan.conversationId)) {
+      await finishInteractionDelivery(plan, false);
+      return 'human_takeover';
+    }
+    await enqueueScheduledReply({
+      merchantId: execution.merchantId,
+      instanceId: execution.instanceId,
+      conversationId: plan.conversationId,
+      incomingMessageId: plan.incomingMessageId,
+      inboundJobId: execution.id,
+      inboundLeaseToken: execution.token,
+      partitionKey: execution.partitionKey,
+      eventKey: execution.eventKey,
+      plan,
+      responseText: options.responseText ?? plan.effects.filter(e => e.kind === 'text').map(e => e.text || '').join('\n'),
+      typingTarget: options.typingTarget ?? plan.effects[0]?.to ?? null,
+      humanPacing: allowInterBubblePacing,
+      delayMs: delay,
+    });
+    return 'scheduled';
+  }
+  if (delay) await new Promise(resolve => setTimeout(resolve, delay));
   for (let i = 0; i < plan.effects.length; i++) {
     const effect = plan.effects[i];
     if (i > 0 && allowInterBubblePacing && textEffectCount > 1 && effect.kind === 'text') {
