@@ -33,6 +33,14 @@ export interface CustomerProfile {
   memoryForgetBeforeMessageId?: number;
   verifiedPurchaseCount?: number;
   verifiedSpendByCurrency?: Record<string, number>;
+  leadScore?: number;
+  leadGrade?: string | null;
+  purchasingPower?: string | null;
+  avgResponseDelaySec?: number | null;
+  preferredContactHour?: number | null;
+  primaryInterests?: string[];
+  segmentTag?: string | null;
+  nextBestAction?: string | null;
   lastSeenAt: Date;
   createdAt: Date;
 }
@@ -246,6 +254,14 @@ function mapRow(row: any): CustomerProfile {
     memoryForgetBeforeMessageId: Number(row.memory_forget_before_message_id || 0),
     verifiedPurchaseCount: Number(row.verified_purchase_count || 0),
     verifiedSpendByCurrency: safeJsonParse(row.verified_spend_by_currency, {}),
+    leadScore: row.lead_score != null ? Number(row.lead_score) : undefined,
+    leadGrade: row.lead_grade || null,
+    purchasingPower: row.purchasing_power || null,
+    avgResponseDelaySec: row.avg_response_delay_sec != null ? Number(row.avg_response_delay_sec) : null,
+    preferredContactHour: row.preferred_contact_hour != null ? Number(row.preferred_contact_hour) : null,
+    primaryInterests: safeJsonParse(row.primary_interests_json, []),
+    segmentTag: row.segment_tag || null,
+    nextBestAction: row.next_best_action || null,
     lastSeenAt: new Date(row.last_seen_at),
     createdAt: new Date(row.created_at),
   };

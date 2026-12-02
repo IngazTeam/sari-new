@@ -89,6 +89,7 @@ import { createSessionWithPersist, updateSessionWithPersist, getSessionWithFallb
 import { getSession, detectIntent, detectTopicChange, type CustomerIntent } from './session-context';
 import { buildMissionBlock, missionToPrompt, hasCriticalSignal, type SalesPersona, type MissionBlock } from './strategist';
 import { getOrCreateProfile, buildProfileContext, type CustomerProfile } from '../db/customer-intelligence';
+import { formatLeadIntelligencePromptSnippet } from './lead-scoring-engine';
 import { captureDirectCustomerMemory, readCustomerMemory, groundCustomerProfile } from './customer-memory';
 import { loadArsenal, selectPersuasion, recordStrategyUse, markStrategySuccess, buildCrossSellSuggestions } from './sales-arsenal';
 import { detectDialect, buildCulturalPrompt, buildInitialCulturalProfile, type CulturalProfile } from './cultural-engine';
@@ -2240,6 +2241,9 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
       // Inject customer profile context
       if (customerProfile) {
         systemPrompt += buildProfileContext(customerProfile);
+        try {
+          systemPrompt += formatLeadIntelligencePromptSnippet(customerProfile);
+        } catch { /* non-blocking lead directive */ }
       }
 
       // Inject customer state summary (pending questions, momentum, etc.)
@@ -2546,6 +2550,9 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
 
     if (customerProfile) {
       systemPrompt += buildProfileContext(customerProfile);
+      try {
+        systemPrompt += formatLeadIntelligencePromptSnippet(customerProfile);
+      } catch { /* non-blocking lead directive */ }
     }
 
     // Inject customer state summary (pending questions, momentum, buying stage)

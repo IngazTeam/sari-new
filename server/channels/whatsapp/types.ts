@@ -34,10 +34,27 @@ export type WhatsAppProviderResult = {
   errorMessage?: string;
 };
 
+export type WhatsAppProviderCapabilities = {
+  supportsGroups: boolean;
+  supportsTyping: boolean;
+  supportsReadReceipts: boolean;
+  supportsQuotedReplies: boolean;
+  supportsQrPairing: boolean;
+  supportsPhonePairingCode: boolean;
+  requiresTemplatesOutside24h: boolean;
+};
+
 export interface WhatsAppProvider {
   readonly kind: WhatsAppProviderKind;
+  readonly capabilities: WhatsAppProviderCapabilities;
   send(config: WhatsAppProviderConfig, request: WhatsAppSendRequest): Promise<WhatsAppProviderResult>;
   health(config: WhatsAppProviderConfig): Promise<{ healthy: boolean; detail?: string }>;
+  sendTyping?(
+    config: WhatsAppProviderConfig,
+    to: string,
+    options?: { typingTimeMs?: number; typingType?: 'text' | 'recording'; messageId?: string }
+  ): Promise<void>;
+  markRead?(config: WhatsAppProviderConfig, to: string, messageId?: string): Promise<void>;
 }
 
 export type SendMerchantWhatsAppInput = WhatsAppSendRequest & {

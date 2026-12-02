@@ -40,7 +40,10 @@ function CampaignEditorForm({ seed, current, sourcePending, refresh, reload }: {
   const { t, i18n } = useTranslation(), label = campaignEditorLabels(t), [path, navigate] = useLocation(), search = useSearch();
   const campaign = seed.campaign, id = campaign?.id, rtl = i18n.language.startsWith('ar'), locale = rtl ? 'ar-SA' : 'en-US';
   const number = (value: number) => value.toLocaleString(locale);
-  const [form, setForm] = useState({ name: campaign?.name ?? '', message: campaign?.message ?? '', imageUrl: campaign?.imageUrl ?? '', scheduledAt: campaignScheduleField(campaign?.scheduledAt ?? null, seed.timezone) ?? '' });
+  const prefillParams = !campaign ? new URLSearchParams(search) : null;
+  const prefillName = prefillParams?.get('title')?.trim().slice(0, 255) || '';
+  const prefillMessage = prefillParams?.get('message')?.trim().slice(0, 3800) || '';
+  const [form, setForm] = useState({ name: campaign?.name ?? prefillName, message: campaign?.message ?? prefillMessage, imageUrl: campaign?.imageUrl ?? '', scheduledAt: campaignScheduleField(campaign?.scheduledAt ?? null, seed.timezone) ?? '' });
   const [audienceFields, setAudienceFields] = useState(campaign?.audience.status === 'valid' ? campaignAudienceFields(campaign.audience.filters) : emptyCampaignAudience);
   const [audienceInvalid, setAudienceInvalid] = useState(campaign?.audience.status === 'invalid'), [scheduled, setScheduled] = useState(!!campaign?.scheduledAt);
   const [attempted, setAttempted] = useState(false), [touched, setTouched] = useState<string[]>([]), [dialog, setDialog] = useState<'review' | 'reload' | null>(null);

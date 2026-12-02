@@ -3658,6 +3658,18 @@ export const customerProfiles = mysqlTable("customer_profiles", {
 	memoryForgetBeforeMessageId: int('memory_forget_before_message_id').default(0).notNull(),
 	verifiedPurchaseCount: int("verified_purchase_count").notNull().default(0),
 	verifiedSpendByCurrency: text("verified_spend_by_currency"),
+	leadScore: tinyint("lead_score", { unsigned: true }).notNull().default(0),
+	leadGrade: mysqlEnum("lead_grade", ['A', 'B', 'C', 'D']).notNull().default('C'),
+	interestScore: tinyint("interest_score", { unsigned: true }).notNull().default(0),
+	recencyScore: tinyint("recency_score", { unsigned: true }).notNull().default(0),
+	purchasePropensity: tinyint("purchase_propensity", { unsigned: true }).notNull().default(0),
+	purchasingPower: mysqlEnum("purchasing_power", ['budget', 'mid', 'premium', 'vip']).notNull().default('mid'),
+	avgResponseDelaySec: int("avg_response_delay_sec", { unsigned: true }),
+	preferredContactHour: tinyint("preferred_contact_hour", { unsigned: true }),
+	primaryInterestsJson: json("primary_interests_json"),
+	segmentTag: varchar("segment_tag", { length: 64 }).notNull().default('new_lead'),
+	nextBestAction: varchar("next_best_action", { length: 120 }),
+	lastScoredAt: datetime("last_scored_at", { mode: 'string', fsp: 3 }),
 	lastSeenAt: timestamp("last_seen_at", { mode: 'string' }).defaultNow().notNull(),
 	createdAt: timestamp("created_at", { mode: 'string' }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { mode: 'string' }).defaultNow().onUpdateNow().notNull(),
@@ -3665,6 +3677,7 @@ export const customerProfiles = mysqlTable("customer_profiles", {
 	uniqueIndex("uq_merchant_phone").on(table.merchantId, table.customerPhone),
 	index("idx_tier").on(table.merchantId, table.customerTier),
 	index("idx_last_seen").on(table.merchantId, table.lastSeenAt),
+	index("idx_customer_profiles_merchant_score").on(table.merchantId, table.leadScore, table.segmentTag),
 ]);
 
 export const customerMemoryFacts = mysqlTable('customer_memory_facts', {
@@ -5378,4 +5391,27 @@ export const orderFulfillmentEvents = mysqlTable('order_fulfillment_events', {
 }, table => [
   uniqueIndex('uq_order_fulfillment_event').on(table.orderId, table.eventType),
   index('idx_fulfillment_merchant_status').on(table.merchantId, table.status),
+]);
+
+export const merchantCampaignProposals = mysqlTable('merchant_campaign_proposals', {
+  id: int().autoincrement().primaryKey(),
+  merchantId: int('merchant_id').notNull(),
+  proposalKey: varchar('proposal_key', { length: 120 }).notNull(),
+  proposalType: mysqlEnum('proposal_type', ['segment_offer', 'occasion_campaign', 'winback', 'post_purchase_upsell']).notNull(),
+  segmentTag: varchar('segment_tag', { length: 64 }).notNull(),
+  titleAr: varchar('title_ar', { length: 200 }).notNull(),
+  titleEn: varchar('title_en', { length: 200 }).notNull(),
+  rationaleAr: text('rationale_ar').notNull(),
+  suggestedOfferAr: varchar('suggested_offer_ar', { length: 300 }).notNull(),
+  suggestedMessageAr: text('suggested_message_ar').notNull(),
+  targetCustomerCount: int('target_customer_count', { unsigned: true }).notNull().default(0),
+  targetPercentage: tinyint('target_percentage', { unsigned: true }).notNull().default(0),
+  estimatedConversionPct: tinyint('estimated_conversion_pct', { unsigned: true }).notNull().default(0),
+  occasionCode: varchar('occasion_code', { length: 64 }),
+  status: mysqlEnum('status', ['proposed', 'approved', 'dismissed', 'launched']).notNull().default('proposed'),
+  createdAt: datetime('created_at', { mode: 'string', fsp: 3 }).notNull().default(sql`CURRENT_TIMESTAMP(3)`),
+  updatedAt: datetime('updated_at', { mode: 'string', fsp: 3 }).notNull().default(sql`CURRENT_TIMESTAMP(3)`),
+}, table => [
+  uniqueIndex('uq_merchant_campaign_proposal').on(table.merchantId, table.proposalKey),
+  index('idx_merchant_campaign_proposals_status').on(table.merchantId, table.status, table.createdAt),
 ]);

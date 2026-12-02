@@ -591,6 +591,19 @@ async function startServer() {
         }
       });
 
+      // Super Sales Team daily lead scoring & campaign proposals refresh (03:30 UTC)
+      cron.schedule('30 3 * * *', async () => {
+        try {
+          const { runDailyLeadIntelligenceJob } = await import('../ai/lead-scoring-engine');
+          const result = await runDailyLeadIntelligenceJob();
+          if (result.merchantsProcessed > 0) {
+            console.log('[Cron] Daily lead intelligence refresh complete', result);
+          }
+        } catch (error) {
+          logError('[Cron] Daily lead intelligence refresh failed', error);
+        }
+      });
+
       // Green API Partner & Pool orphan-instance reclamation (hourly)
       cron.schedule('15 * * * *', async () => {
         try {

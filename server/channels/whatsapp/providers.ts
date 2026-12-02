@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type {
   WhatsAppProvider,
+  WhatsAppProviderCapabilities,
   WhatsAppProviderConfig,
   WhatsAppProviderKind,
   WhatsAppProviderResult,
@@ -8,7 +9,11 @@ import type {
 } from './types';
 
 function normalizedPersonalNumber(value: string): string {
-  const digits = value.replace(/\D/g, '');
+  const raw = String(value || '').trim();
+  if (raw.startsWith('group_') || /@(?:g\.us|lid)$/i.test(raw)) {
+    throw new Error('Non-personal WhatsApp destination is not supported on this channel');
+  }
+  const digits = raw.replace(/\D/g, '');
   if (digits.length < 8 || digits.length > 15) throw new Error('Invalid WhatsApp destination number');
   return digits;
 }
@@ -47,6 +52,15 @@ function rejectedOrUnknown(status: number): WhatsAppProviderResult {
 
 export class GreenApiWhatsAppProvider implements WhatsAppProvider {
   readonly kind = 'green_api' as const;
+  readonly capabilities: WhatsAppProviderCapabilities = {
+    supportsGroups: true,
+    supportsTyping: true,
+    supportsReadReceipts: true,
+    supportsQuotedReplies: true,
+    supportsQrPairing: true,
+    supportsPhonePairingCode: true,
+    requiresTemplatesOutside24h: false,
+  };
 
   async send(config: WhatsAppProviderConfig, request: WhatsAppSendRequest): Promise<WhatsAppProviderResult> {
     if (!config.instanceId || !config.token || !config.apiUrl) {
@@ -98,10 +112,56 @@ export class GreenApiWhatsAppProvider implements WhatsAppProvider {
       return { healthy: false, detail: 'provider_unreachable' };
     }
   }
+
+  async sendTyping(
+    config: WhatsAppProviderConfig,
+    to: string,
+    options?: { typingTimeMs?: number; typingType?: 'text' | 'recording'; messageId?: string }
+  ): Promise<void> {
+    if (!config.instanceId || !config.token || !config.apiUrl) return;
+    try {
+      const apiUrl = requireGreenApiUrl(config.apiUrl);
+      const chatId = normalizedGreenDestination(to);
+      const rawTyping = Number.isFinite(options?.typingTimeMs) ? Number(options!.typingTimeMs) : 5000;
+      const typingTime = Math.max(1000, Math.min(20_000, Math.round(rawTyping)));
+      const typingType: 'text' | 'recording' = options?.typingType === 'recording' ? 'recording' : 'text';
+      await axios.post(
+        `${apiUrl}/waInstance${encodeURIComponent(config.instanceId)}/sendTyping/${encodeURIComponent(config.token)}`,
+        { chatId, typingTime, typingType },
+        { timeout: 6_000, maxRedirects: 0, validateStatus: () => true }
+      );
+    } catch {
+      // Non-blocking presence signal
+    }
+  }
+
+  async markRead(config: WhatsAppProviderConfig, to: string, messageId?: string): Promise<void> {
+    if (!config.instanceId || !config.token || !config.apiUrl) return;
+    try {
+      const apiUrl = requireGreenApiUrl(config.apiUrl);
+      const chatId = normalizedGreenDestination(to);
+      await axios.post(
+        `${apiUrl}/waInstance${encodeURIComponent(config.instanceId)}/readChat/${encodeURIComponent(config.token)}`,
+        { chatId, ...(messageId ? { idMessage: messageId } : {}) },
+        { timeout: 6_000, maxRedirects: 0, validateStatus: () => true }
+      );
+    } catch {
+      // Non-blocking read receipt
+    }
+  }
 }
 
 export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
   readonly kind = 'meta_cloud' as const;
+  readonly capabilities: WhatsAppProviderCapabilities = {
+    supportsGroups: false,
+    supportsTyping: true,
+    supportsReadReceipts: true,
+    supportsQuotedReplies: true,
+    supportsQrPairing: false,
+    supportsPhonePairingCode: false,
+    requiresTemplatesOutside24h: true,
+  };
 
   private graphVersion(): string {
     const version = process.env.META_GRAPH_API_VERSION || 'v23.0';
@@ -117,7 +177,12 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
     let attempted = false;
     try {
       const to = normalizedPersonalNumber(request.to);
-      const payload: Record<string, any> = { messaging_product: 'whatsapp', recipient_type: 'individual', to };
+      const payload: Record<string, any> = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        ...(request.quotedMessageId ? { context: { message_id: request.quotedMessageId } } : {}),
+      };
       if (request.kind === 'text') {
         payload.type = 'text';
         payload.text = { preview_url: false, body: request.text || '' };
@@ -161,7 +226,7 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
 
   async health(config: WhatsAppProviderConfig): Promise<{ healthy: boolean; detail?: string }> {
     const phoneNumberId = config.phoneNumberId || config.instanceId;
-    if (!phoneNumberId || !config.token) return { healthy: false, detail: 'configuration_missing' };
+    if (!phoneNumberId || !/^\d{5,30}$/.test(phoneNumberId) || !config.token) return { healthy: false, detail: 'configuration_missing' };
     try {
       const response = await axios.get(
         `https://graph.facebook.com/${this.graphVersion()}/${phoneNumberId}`,
@@ -178,10 +243,70 @@ export class MetaCloudWhatsAppProvider implements WhatsAppProvider {
       return { healthy: false, detail: 'provider_unreachable' };
     }
   }
+
+  async sendTyping(
+    config: WhatsAppProviderConfig,
+    _to: string,
+    options?: { typingTimeMs?: number; typingType?: 'text' | 'recording'; messageId?: string }
+  ): Promise<void> {
+    const phoneNumberId = config.phoneNumberId || config.instanceId;
+    if (!phoneNumberId || !/^\d{5,30}$/.test(phoneNumberId) || !config.token || !options?.messageId) return;
+    try {
+      await axios.post(
+        `https://graph.facebook.com/${this.graphVersion()}/${phoneNumberId}/messages`,
+        {
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: options.messageId,
+          typing_indicator: { type: 'text' },
+        },
+        {
+          headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
+          timeout: 6_000,
+          maxRedirects: 0,
+          validateStatus: () => true,
+        }
+      );
+    } catch {
+      // Non-blocking presence signal
+    }
+  }
+
+  async markRead(config: WhatsAppProviderConfig, _to: string, messageId?: string): Promise<void> {
+    const phoneNumberId = config.phoneNumberId || config.instanceId;
+    if (!phoneNumberId || !/^\d{5,30}$/.test(phoneNumberId) || !config.token || !messageId) return;
+    try {
+      await axios.post(
+        `https://graph.facebook.com/${this.graphVersion()}/${phoneNumberId}/messages`,
+        {
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: messageId,
+        },
+        {
+          headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
+          timeout: 6_000,
+          maxRedirects: 0,
+          validateStatus: () => true,
+        }
+      );
+    } catch {
+      // Non-blocking read receipt
+    }
+  }
 }
 
 export class MockWhatsAppProvider implements WhatsAppProvider {
   readonly kind = 'mock' as const;
+  readonly capabilities: WhatsAppProviderCapabilities = {
+    supportsGroups: true,
+    supportsTyping: true,
+    supportsReadReceipts: true,
+    supportsQuotedReplies: true,
+    supportsQrPairing: false,
+    supportsPhonePairingCode: false,
+    requiresTemplatesOutside24h: false,
+  };
   async send(_config: WhatsAppProviderConfig, _request: WhatsAppSendRequest): Promise<WhatsAppProviderResult> {
     if (process.env.NODE_ENV !== 'test') return { accepted: false, status: 'failed', errorCode: 'mock_disabled' };
     return { accepted: true, status: 'sent', providerMessageId: `mock_${Date.now()}` };
@@ -189,6 +314,8 @@ export class MockWhatsAppProvider implements WhatsAppProvider {
   async health(): Promise<{ healthy: boolean; detail?: string }> {
     return { healthy: process.env.NODE_ENV === 'test', detail: process.env.NODE_ENV === 'test' ? 'test' : 'mock_disabled' };
   }
+  async sendTyping(): Promise<void> {}
+  async markRead(): Promise<void> {}
 }
 
 const PROVIDERS: Record<WhatsAppProviderKind, WhatsAppProvider> = {

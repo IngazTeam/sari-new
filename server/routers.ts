@@ -300,6 +300,7 @@ import { THIRTY_DAYS_MS } from '@shared/const';
 import { z } from 'zod';
 import { toPublicWhatsAppConnectionRequest, toPublicWhatsAppInstance, toPublicWhatsAppRequest } from './whatsapp/public-records';
 import { whatsappWorkspaceRouter } from './routers/whatsapp-workspace';
+import { leadIntelligenceRouter } from './routers/lead-intelligence';
 import { reconnectWorkspaceInstance, workspaceUsage, listWorkspaceRequests, workspaceQR, confirmWorkspaceRequest, workspaceInstanceQR, confirmWorkspaceInstance } from './whatsapp/tenant-workspace';
 
 const passwordResetEmailSchema = z.string()
@@ -1702,6 +1703,7 @@ export const appRouter = router({
   }),
 
   whatsappWorkspace: whatsappWorkspaceRouter,
+  leadIntelligence: leadIntelligenceRouter,
 
   whatsappPool: router({
     list: adminProcedure.query(async () => {

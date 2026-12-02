@@ -6,6 +6,7 @@ import { pipelineLabels } from "@/lib/pipeline-labels";
 import type { PipelineInput } from "@shared/pipeline-workspace";
 import { PipelineReport, pipelineSelectionKey } from "./PipelineReport";
 import { WorkspaceState, workspaceFailureKind } from "./WorkspaceState";
+import { LeadIntelligencePanel } from "./LeadIntelligencePanel";
 import { Button } from "@/components/ui/button";
 export function PipelineWorkspace() {
   const { t, i18n } = useTranslation(),
@@ -114,6 +115,9 @@ export function PipelineWorkspace() {
           onSelect={setSelection}
           onPage={page => setSelection(s => ({ ...s, page }))}
         />
+      )}
+      {Boolean((trpc as any)?.leadIntelligence?.overview?.useQuery) && (
+        <LeadIntelligencePanel />
       )}
     </div>
   );
