@@ -157,7 +157,7 @@ export async function relayEscalationReply(input: RelayInput): Promise<RelayResu
     const [latest] = await c.execute<any[]>("SELECT MAX(id) AS id FROM messages WHERE conversationId=? AND direction='incoming'", [conversationId]);
     if (!['pending', 'notified'].includes(e.status) || !e.live || e.source_message_id !== guard.sourceMessageId || e.handoff_version !== guard.version
       || conv.human_takeover || conv.handoff_version !== guard.version || latest[0].id !== guard.sourceMessageId
-      || normalizeCampaignPhone(conv.customerPhone) !== normalizeCampaignPhone(e.customer_phone)) return null;
+      || canonicalEscalationCustomer(conv.customerPhone) !== canonicalEscalationCustomer(e.customer_phone)) return null;
     if (input.directive) {
       const { recordMerchantRelayDirective } = await import('./merchant-directive-store');
       await recordMerchantRelayDirective(c, input.directive, conversationId, input.replyText);

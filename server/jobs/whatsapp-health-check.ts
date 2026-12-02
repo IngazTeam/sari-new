@@ -288,7 +288,8 @@ export async function verifyAndHealGreenApiWebhook(
 
   const baseUrl = resolveGreenApiBaseUrl(instance.apiUrl);
   const expectedWebhookUrl = `${(process.env.VITE_APP_URL || 'https://sary.live').replace(/\/+$/, '')}/api/webhooks/greenapi`;
-  const expectedWebhookToken = `Bearer ${deriveGreenWebhookToken(instance.instanceId, instance.token)}`;
+  const derivedToken = deriveGreenWebhookToken(instance.instanceId, instance.token);
+  const expectedWebhookToken = `Bearer ${derivedToken}`;
 
   const getRes = await fetch(
     `${baseUrl}/waInstance${encodeURIComponent(instance.instanceId)}/getSettings/${encodeURIComponent(instance.token)}`,
@@ -345,12 +346,25 @@ export async function verifyAndHealGreenApiWebhook(
 
   if (pool) {
     try {
-      await pool.execute(
-        `UPDATE whatsapp_instances
-            SET webhook_last_verified_at = UTC_TIMESTAMP(3)
-          WHERE id = ?`,
-        [instance.id],
-      );
+      if (healed) {
+        const { hashGreenWebhookToken } = await import('../webhooks/greenapi-auth');
+        const tokenHash = hashGreenWebhookToken(derivedToken);
+        await pool.execute(
+          `UPDATE whatsapp_instances
+              SET webhook_last_verified_at = UTC_TIMESTAMP(3),
+                  webhook_url = ?,
+                  webhook_token_hash = ?
+            WHERE id = ?`,
+          [expectedWebhookUrl, tokenHash, instance.id],
+        );
+      } else {
+        await pool.execute(
+          `UPDATE whatsapp_instances
+              SET webhook_last_verified_at = UTC_TIMESTAMP(3)
+            WHERE id = ?`,
+          [instance.id],
+        );
+      }
     } catch {
       // Safe when running against pre-0213 test fixtures
     }
@@ -366,9 +380,14 @@ export async function verifyAndHealGreenApiWebhook(
 async function restoreInstanceActiveOnRecovery(merchantId: number, instance: any): Promise<void> {
   if (!instance?.id || instance.status !== 'inactive') return;
   if (instance.expiresAt && new Date(instance.expiresAt).getTime() <= Date.now()) return;
-  if (instance.merchantStatus && instance.merchantStatus === 'suspended') return;
   try {
     const dbMod = await import('../db');
+    if (typeof dbMod.getMerchantById === 'function') {
+      const merchant = await dbMod.getMerchantById(merchantId);
+      if (!merchant || (merchant as any).status === 'suspended') return;
+    } else if (instance.merchantStatus === 'suspended') {
+      return;
+    }
     if (typeof dbMod.updateWhatsAppInstance === 'function') {
       await dbMod.updateWhatsAppInstance(instance.id, { status: 'active' });
     }
@@ -390,8 +409,10 @@ export async function handleWebhookDisconnectStateChange(params: {
   if (!instance?.id || !merchantId) return;
 
   if (stateInstance === 'authorized') {
-    await resolveWhatsAppDisconnectIncident({ merchantId, instanceId: instance.id });
-    await restoreInstanceActiveOnRecovery(merchantId, instance);
+    const hadOpenIncident = await resolveWhatsAppDisconnectIncident({ merchantId, instanceId: instance.id });
+    if (hadOpenIncident) {
+      await restoreInstanceActiveOnRecovery(merchantId, instance);
+    }
     return;
   }
 
@@ -416,8 +437,10 @@ export async function handleWebhookDisconnectStateChange(params: {
     try {
       const liveProbe = await probeInstance(instance);
       if (liveProbe.classification === 'healthy') {
-        await resolveWhatsAppDisconnectIncident({ merchantId, instanceId: instance.id });
-        await restoreInstanceActiveOnRecovery(merchantId, instance);
+        const hadOpenIncident = await resolveWhatsAppDisconnectIncident({ merchantId, instanceId: instance.id });
+        if (hadOpenIncident) {
+          await restoreInstanceActiveOnRecovery(merchantId, instance);
+        }
         return;
       }
       if (liveProbe.classification === 'disconnected') {
@@ -615,8 +638,8 @@ export async function checkWhatsAppHealth(): Promise<{
           bucket.probes.push(probe);
           if (probe.classification === 'healthy') {
             stats.healthy += 1;
-            await resolveWhatsAppDisconnectIncident({ merchantId: merchant.id, instanceId: instance.id });
-            if (instance.status === 'inactive' && instance.hasOpenIncident) {
+            const hadOpenIncident = await resolveWhatsAppDisconnectIncident({ merchantId: merchant.id, instanceId: instance.id });
+            if (hadOpenIncident && instance.status === 'inactive') {
               await restoreInstanceActiveOnRecovery(merchant.id, instance);
             }
             if (shouldVerifyWebhook(instance.webhookLastVerifiedAt, Boolean(instance.hasOpenIncident))) {

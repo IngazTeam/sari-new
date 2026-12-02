@@ -602,13 +602,13 @@ export async function setWebhookUrl(
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const greenApiUrl = assertGreenApiUrl(apiUrl);
-    const baseURL = `${greenApiUrl}/waInstance${instanceId}`;
+    const baseURL = `${greenApiUrl}/waInstance${encodeURIComponent(instanceId)}`;
     const webhookToken = webhookAuthorizationToken || deriveGreenWebhookToken(instanceId, apiToken);
     if (webhookToken.length < 32) throw new Error('Webhook authorization token is too short');
     
     // Use the correct Green API endpoint: /setSettings/{apiToken}
     const response = await axios.post(
-      `${baseURL}/setSettings/${apiToken}`,
+      `${baseURL}/setSettings/${encodeURIComponent(apiToken)}`,
       buildGreenApiWebhookSettings({
         webhookUrl,
         webhookUrlToken: `Bearer ${webhookToken}`,
@@ -768,7 +768,7 @@ export async function sendMessageWithCredentials(
     }, effect);
     if (tracked) return tracked;
     const greenApiUrl = assertGreenApiUrl(apiUrl);
-    const baseURL = `${greenApiUrl}/waInstance${instanceId}`;
+    const baseURL = `${greenApiUrl}/waInstance${encodeURIComponent(instanceId)}`;
 
     // GAP-4 FIX: Support group chatIds alongside personal phones
     // DB stores group conversations as "group_120363XXX" — convert to "120363XXX@g.us"
@@ -782,7 +782,7 @@ export async function sendMessageWithCredentials(
       chatId = `${phoneNumber.replace(/[^0-9]/g, '')}@c.us`;
     }
 
-    const response = await axios.post(`${baseURL}/sendMessage/${apiToken}`, {
+    const response = await axios.post(`${baseURL}/sendMessage/${encodeURIComponent(apiToken)}`, {
       chatId,
       message,
     });
@@ -855,7 +855,7 @@ export async function sendFileWithCredentials(
     if (tracked) return tracked;
     const greenApiUrl = assertGreenApiUrl(apiUrl);
     assertSafeMediaUrl(fileUrl); // PEN-MEDIA-01: Block SSRF via file URLs
-    const baseURL = `${greenApiUrl}/waInstance${instanceId}`;
+    const baseURL = `${greenApiUrl}/waInstance${encodeURIComponent(instanceId)}`;
     // BUG-G2 FIX: Support group chatIds (e.g. "120363XXX@g.us")
     let chatId: string;
     if (phoneNumber.includes('@')) {
@@ -868,7 +868,7 @@ export async function sendFileWithCredentials(
 
     console.log(`[WhatsApp] 📎 Sending file "${fileName}" to ***${chatId.slice(-12)}`);
 
-    const response = await axios.post(`${baseURL}/sendFileByUrl/${apiToken}`, {
+    const response = await axios.post(`${baseURL}/sendFileByUrl/${encodeURIComponent(apiToken)}`, {
       chatId,
       urlFile: fileUrl,
       fileName,

@@ -18,6 +18,7 @@ import {
   completeWhatsAppRequest,
 } from '../db';
 import { deriveGreenWebhookToken } from '../channels/whatsapp/green-webhook-token';
+import { hashGreenWebhookToken } from '../webhooks/greenapi-auth';
 import { buildGreenApiWebhookSettings } from './green-api-safety';
 import { canonicalWhatsAppPhoneDigits } from '../channels/whatsapp/instance-ownership';
 import { reserveApiRateLimit } from '../api/distributed-rate-limit';
@@ -110,6 +111,37 @@ async function connectionQR(credentials: Credentials) {
   return { qrCodeUrl: data.message, alreadyConnected: false };
 }
 
+async function findOtherMerchantInstanceByPhone(phoneDigits: string, merchantId: number, excludeInstanceId?: number): Promise<{ id: number; merchantId: number } | null> {
+  try {
+    const { getPool } = await import('../db');
+    const pool = await getPool();
+    if (!pool) return null;
+    const [rows] = await pool.execute(
+      `SELECT id, merchant_id AS merchantId, phone_number AS phoneNumber
+         FROM whatsapp_instances
+        WHERE merchant_id <> ?
+          AND status IN ('active', 'inactive', 'pending')
+          AND phone_number IS NOT NULL
+          AND phone_number <> ''`,
+      [merchantId],
+    );
+    if (!Array.isArray(rows)) return null;
+    for (const row of rows as any[]) {
+      if (excludeInstanceId && Number(row.id) === excludeInstanceId) continue;
+      try {
+        if (canonicalWhatsAppPhoneDigits(String(row.phoneNumber)) === phoneDigits) {
+          return { id: Number(row.id), merchantId: Number(row.merchantId) };
+        }
+      } catch {
+        // Ignore unparseable legacy rows
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function verifyConnection(merchantId: number, credentials: Credentials, existing: Awaited<ReturnType<typeof getWhatsAppInstanceById>>, forceWebhook: boolean, activate = true) {
   const state = await greenWorkspaceCall(credentials, 'getStateInstance');
   if (state.stateInstance !== 'authorized') return { connected: false, status: 'waiting' as const };
@@ -119,22 +151,31 @@ async function verifyConnection(merchantId: number, credentials: Credentials, ex
   const usage = await workspaceUsage(merchantId);
   if (activate && (!usage.known || usage.max === null || (existing ? usage.total > usage.max || usage.max === 0 : usage.total >= usage.max))) throw new TRPCError({ code: 'FORBIDDEN', message: 'Subscription limit prevents this connection' });
   const owner = await getActiveInstanceByPhoneNumber(phone);
-  if (owner && owner.id !== existing?.id) throw new TRPCError({ code: 'CONFLICT', message: 'Phone ownership conflict' });
+  const crossTenantOwner = (!owner || owner.id === existing?.id)
+    ? await findOtherMerchantInstanceByPhone(phone, merchantId, existing?.id)
+    : null;
+  if ((owner && owner.id !== existing?.id) || crossTenantOwner) {
+    // Sever the victim's linked WhatsApp session from this instance immediately on conflict
+    await greenWorkspaceCall(credentials, 'logout').catch(() => undefined);
+    throw new TRPCError({ code: 'CONFLICT', message: 'Phone ownership conflict' });
+  }
   if (existing?.status !== 'active' || existing.phoneNumber !== phone || forceWebhook) {
     const webhookUrl = `${process.env.VITE_APP_URL || 'https://sary.live'}/api/webhooks/greenapi`;
+    const derivedToken = deriveGreenWebhookToken(credentials.instanceId, credentials.token);
+    const webhookTokenHash = hashGreenWebhookToken(derivedToken);
     const webhook = await greenWorkspaceCall(
       credentials,
       'setSettings',
       buildGreenApiWebhookSettings({
         webhookUrl,
-        webhookUrlToken: `Bearer ${deriveGreenWebhookToken(credentials.instanceId, credentials.token)}`,
+        webhookUrlToken: `Bearer ${derivedToken}`,
       }),
     );
     if (webhook.saveSettings !== true) throw failed();
     const connectedAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
-    if (existing) await updateWhatsAppInstance(existing.id, { status: activate ? 'active' : existing.status, phoneNumber: phone, connectedAt, webhookUrl });
+    if (existing) await updateWhatsAppInstance(existing.id, { status: activate ? 'active' : existing.status, phoneNumber: phone, connectedAt, webhookUrl, webhookTokenHash });
     else {
-      const created = await createWhatsAppInstance({ merchantId, ...credentials, status: 'active', phoneNumber: phone, connectedAt, webhookUrl, isPrimary: 0 });
+      const created = await createWhatsAppInstance({ merchantId, ...credentials, status: 'active', phoneNumber: phone, connectedAt, webhookUrl, webhookTokenHash, isPrimary: 0 });
       if (!created) throw failed();
     }
   }
@@ -350,10 +391,21 @@ export async function autoProvisionWorkspaceWhatsApp(
     };
   } finally {
     if (lockConn) {
+      let releaseOk = true;
       if (locked) {
-        await lockConn.execute('SELECT RELEASE_LOCK(?)', [lockName]).catch(() => undefined);
+        try {
+          await lockConn.execute('SELECT RELEASE_LOCK(?)', [lockName]);
+        } catch {
+          releaseOk = false;
+        }
       }
-      lockConn.release();
+      if (releaseOk) {
+        lockConn.release();
+      } else if (typeof lockConn.destroy === 'function') {
+        lockConn.destroy();
+      } else {
+        lockConn.release();
+      }
     }
   }
 }
@@ -374,9 +426,12 @@ export async function requestWorkspacePairingCode(
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid WhatsApp phone number' });
   }
 
-  // Anti-spam cross-tenant guard: reject numbers already owned by another merchant
+  // Anti-spam cross-tenant guard: reject numbers owned by another merchant (active OR paused/inactive)
   const owner = await getActiveInstanceByPhoneNumber(digits);
-  if (owner && owner.merchantId !== merchantId) {
+  const otherTenantOwner = (!owner || owner.merchantId === merchantId)
+    ? await findOtherMerchantInstanceByPhone(digits, merchantId)
+    : null;
+  if ((owner && owner.merchantId !== merchantId) || otherTenantOwner) {
     throw new TRPCError({ code: 'CONFLICT', message: 'Phone number is already connected to another account' });
   }
 

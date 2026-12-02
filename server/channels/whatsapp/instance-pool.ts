@@ -442,3 +442,49 @@ export async function recyclePoolInstance(id: number): Promise<{ success: true }
 
   return { success: true };
 }
+
+/**
+ * Reclaim pool instances that were assigned to a merchant more than `maxAgeHours` ago
+ * but never activated into `whatsapp_instances` (abandoned QR/pairing), cleanly
+ * recycling them after logout + webhook wipe + verified `notAuthorized`.
+ */
+export async function reclaimExpiredAssignedPoolInstances(maxAgeHours = 3): Promise<{
+  checked: number;
+  recycled: number;
+}> {
+  const summary = { checked: 0, recycled: 0 };
+  const hours = Number.isFinite(maxAgeHours) && maxAgeHours >= 1 ? Math.floor(maxAgeHours) : 3;
+  const pool = await getPool();
+  if (!pool) return summary;
+
+  const [rows] = await pool.execute(
+    `SELECT wip.id, wip.instance_id AS instanceId, wip.assigned_merchant_id AS merchantId
+       FROM whatsapp_instance_pool wip
+       LEFT JOIN whatsapp_instances wi ON wi.instance_id = wip.instance_id
+      WHERE wip.status = 'assigned'
+        AND wip.assigned_at IS NOT NULL
+        AND wip.assigned_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? HOUR)
+        AND wi.id IS NULL
+      LIMIT 30`,
+    [hours],
+  );
+  const candidates = Array.isArray(rows) ? (rows as any[]) : [];
+  for (const row of candidates) {
+    summary.checked += 1;
+    try {
+      await recyclePoolInstance(Number(row.id));
+      await pool.execute(
+        `UPDATE whatsapp_requests
+            SET status = 'rejected',
+                rejection_reason = 'pool_instance_expired',
+                updated_at = UTC_TIMESTAMP()
+          WHERE instance_id = ? AND status = 'approved'`,
+        [String(row.instanceId)],
+      ).catch(() => undefined);
+      summary.recycled += 1;
+    } catch {
+      // Non-blocking per row (e.g., if already authorized or unreachable)
+    }
+  }
+  return summary;
+}

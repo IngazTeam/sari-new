@@ -155,6 +155,34 @@ export function resolveGreenApiBaseUrl(apiUrl?: string | null): string {
   }
 }
 
+export function assertStrictGreenApiUrl(apiUrl: string): string {
+  const trimmed = String(apiUrl || '').trim();
+  if (!trimmed) throw new Error('Green API URL is required');
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Invalid Green API URL format');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  const isAllowedHost = ['api.green-api.com', 'api.greenapi.com'].some(
+    host => hostname === host || hostname.endsWith(`.${host}`),
+  );
+  if (
+    !isAllowedHost
+    || parsed.protocol !== 'https:'
+    || parsed.username
+    || parsed.password
+    || parsed.port
+    || (parsed.pathname !== '/' && parsed.pathname !== '')
+    || parsed.search
+    || parsed.hash
+  ) {
+    throw new Error('Only strict HTTPS Green API origins are allowed');
+  }
+  return parsed.origin;
+}
+
 /** Get the earliest epoch ms timestamp when the instance may send its next campaign message. */
 export function getGreenApiNextAllowedAt(instanceKey: string): number {
   if (!instanceKey) return 0;

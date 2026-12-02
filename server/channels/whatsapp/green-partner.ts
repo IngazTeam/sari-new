@@ -148,7 +148,7 @@ export async function deletePartnerInstance(instanceId: string): Promise<boolean
   );
   if (!response.ok) return false;
   const data = (await response.json().catch(() => null)) as { deleteInstanceAccount?: boolean } | null;
-  return data?.deleteInstanceAccount === true || response.ok;
+  return data?.deleteInstanceAccount === true;
 }
 
 export async function listPartnerInstances(): Promise<Array<Record<string, any>>> {
@@ -224,14 +224,14 @@ export async function cleanupExpiredPendingPartnerInstances(maxAgeHours = 3): Pr
       const apiUrl = resolveGreenApiBaseUrl(row.apiUrl);
       const { decryptSecret } = await import('../../security/secrets');
       const token = decryptSecret(String(row.token || ''));
-      if (token) {
-        const stateRes = await fetch(
-          `${apiUrl}/waInstance${encodeURIComponent(instanceId)}/getStateInstance/${encodeURIComponent(token)}`,
-          { signal: AbortSignal.timeout(6_000), redirect: 'error' },
-        ).catch(() => null);
-        const stateData = stateRes?.ok ? ((await stateRes.json().catch(() => null)) as { stateInstance?: string } | null) : null;
-        if (stateData?.stateInstance === 'authorized') continue;
-      }
+      if (!token) continue;
+      const stateRes = await fetch(
+        `${apiUrl}/waInstance${encodeURIComponent(instanceId)}/getStateInstance/${encodeURIComponent(token)}`,
+        { signal: AbortSignal.timeout(6_000), redirect: 'error' },
+      ).catch(() => null);
+      const stateData = stateRes?.ok ? ((await stateRes.json().catch(() => null)) as { stateInstance?: string } | null) : null;
+      // Only delete when provider explicitly confirms notAuthorized — never on transient timeouts/5xx
+      if (stateData?.stateInstance !== 'notAuthorized') continue;
 
       const deleted = await deletePartnerInstance(instanceId);
       if (deleted) {

@@ -951,10 +951,13 @@ export const appRouter = router({
 
         // Auto-derive api_url from instanceId if not explicitly provided
         // Green API subdomain pattern: instanceId 7105411382 → https://7105.api.greenapi.com
-        let resolvedApiUrl = input.apiUrl;
+        const { assertStrictGreenApiUrl } = await import('./whatsapp/green-api-safety');
+        let resolvedApiUrl = assertStrictGreenApiUrl(input.apiUrl);
         if (resolvedApiUrl === 'https://api.green-api.com' || resolvedApiUrl === 'https://api.greenapi.com') {
           const prefix = input.instanceId.substring(0, 4);
-          resolvedApiUrl = `https://${prefix}.api.greenapi.com`;
+          if (/^\d{4}$/.test(prefix)) {
+            resolvedApiUrl = `https://${prefix}.api.greenapi.com`;
+          }
           console.log(`[approveRequest] Auto-derived api_url: ${resolvedApiUrl} from instanceId: ${input.instanceId}`);
         }
 
@@ -1049,8 +1052,8 @@ export const appRouter = router({
       try {
         const axios = await import('axios');
         const instancePrefix = request.instanceId.substring(0, 4);
-        const baseUrl = `https://${instancePrefix}.api.greenapi.com`;
-        const url = `${baseUrl}/waInstance${request.instanceId}/qr/${request.apiToken}`;
+        const baseUrl = /^\d{4}$/.test(instancePrefix) ? `https://${instancePrefix}.api.greenapi.com` : 'https://api.green-api.com';
+        const url = `${baseUrl}/waInstance${encodeURIComponent(request.instanceId)}/qr/${encodeURIComponent(request.apiToken)}`;
 
         console.log('[QR Code] Fetching', { merchantId: merchant.id, instanceId: request.instanceId });
 
@@ -1102,8 +1105,8 @@ export const appRouter = router({
       try {
         const axios = await import('axios');
         const instancePrefix = request.instanceId.substring(0, 4);
-        const baseUrl = `https://${instancePrefix}.api.greenapi.com`;
-        const url = `${baseUrl}/waInstance${request.instanceId}/getStateInstance/${request.apiToken}`;
+        const baseUrl = /^\d{4}$/.test(instancePrefix) ? `https://${instancePrefix}.api.greenapi.com` : 'https://api.green-api.com';
+        const url = `${baseUrl}/waInstance${encodeURIComponent(request.instanceId)}/getStateInstance/${encodeURIComponent(request.apiToken)}`;
 
         const response = await axios.default.get(url, { timeout: 10000 });
 
@@ -1925,11 +1928,14 @@ export const appRouter = router({
         const { checkWhatsAppNumberLimit } = await import('./helpers/subscriptionGuard');
         await checkWhatsAppNumberLimit(input.merchantId);
 
+        const { assertStrictGreenApiUrl } = await import('./whatsapp/green-api-safety');
+        const safeApiUrl = assertStrictGreenApiUrl(input.apiUrl || 'https://api.green-api.com');
+
         const instance = await createWhatsAppInstance({
           merchantId: input.merchantId,
           instanceId: input.instanceId,
           token: input.token,
-          apiUrl: input.apiUrl || 'https://api.green-api.com',
+          apiUrl: safeApiUrl,
           phoneNumber: input.phoneNumber || null,
           webhookUrl: input.webhookUrl || null,
           status: 'pending',
@@ -1985,10 +1991,16 @@ export const appRouter = router({
           }
         }
 
+        let safeUpdatedApiUrl: string | undefined;
+        if (input.apiUrl) {
+          const { assertStrictGreenApiUrl } = await import('./whatsapp/green-api-safety');
+          safeUpdatedApiUrl = assertStrictGreenApiUrl(input.apiUrl);
+        }
+
         await updateWhatsAppInstance(input.id, {
           instanceId: input.instanceId,
           token: input.token,
-          apiUrl: input.apiUrl,
+          apiUrl: safeUpdatedApiUrl,
           phoneNumber: input.phoneNumber,
           webhookUrl: input.webhookUrl,
           status: input.status,
@@ -2072,23 +2084,17 @@ export const appRouter = router({
         }
 
         try {
-          const baseUrl = input.apiUrl || 'https://api.green-api.com';
-
-          // SEC-SSRF: Only allow Green API domains
+          const { assertStrictGreenApiUrl } = await import('./whatsapp/green-api-safety');
+          let baseUrl: string;
           try {
-            const parsed = new URL(baseUrl);
-            const allowedHosts = ['api.green-api.com', 'api.greenapi.com'];
-            const isAllowed = allowedHosts.some(h => parsed.hostname === h || parsed.hostname.endsWith(`.${h}`));
-            if (!isAllowed || !['https:', 'http:'].includes(parsed.protocol)) {
-              return { success: false, status: 'error', message: 'Only Green API URLs are allowed' };
-            }
+            baseUrl = assertStrictGreenApiUrl(input.apiUrl || 'https://api.green-api.com');
           } catch {
-            return { success: false, status: 'error', message: 'Invalid API URL format' };
+            return { success: false, status: 'error', message: 'Only HTTPS Green API URLs are allowed' };
           }
 
-          const url = `${baseUrl}/waInstance${input.instanceId}/getStateInstance/${input.token}`;
+          const url = `${baseUrl}/waInstance${encodeURIComponent(input.instanceId)}/getStateInstance/${encodeURIComponent(input.token)}`;
 
-          const response = await fetch(url);
+          const response = await fetch(url, { signal: AbortSignal.timeout(10_000), redirect: 'error' });
           const data = await response.json();
 
           if (response.ok && data.stateInstance) {
@@ -2270,10 +2276,13 @@ export const appRouter = router({
         }
 
         // Auto-derive api_url from instanceId if default was used
-        let resolvedApiUrl = input.apiUrl;
+        const { assertStrictGreenApiUrl } = await import('./whatsapp/green-api-safety');
+        let resolvedApiUrl = assertStrictGreenApiUrl(input.apiUrl);
         if (resolvedApiUrl === 'https://api.green-api.com' || resolvedApiUrl === 'https://api.greenapi.com') {
           const prefix = input.instanceId.substring(0, 4);
-          resolvedApiUrl = `https://${prefix}.api.greenapi.com`;
+          if (/^\d{4}$/.test(prefix)) {
+            resolvedApiUrl = `https://${prefix}.api.greenapi.com`;
+          }
           console.log(`[approve] Auto-derived api_url: ${resolvedApiUrl} from instanceId: ${input.instanceId}`);
         }
 

@@ -72,7 +72,7 @@ export class GreenApiWhatsAppProvider implements WhatsAppProvider {
           };
       attempted = true;
       const response = await axios.post(
-        `${apiUrl}/waInstance${config.instanceId}/${endpoint}/${config.token}`,
+        `${apiUrl}/waInstance${encodeURIComponent(config.instanceId)}/${endpoint}/${encodeURIComponent(config.token)}`,
         body,
         { timeout: 12_000, maxRedirects: 0, validateStatus: () => true }
       );
@@ -90,7 +90,7 @@ export class GreenApiWhatsAppProvider implements WhatsAppProvider {
       if (!config.instanceId || !config.token || !config.apiUrl) return { healthy: false, detail: 'configuration_missing' };
       const apiUrl = requireGreenApiUrl(config.apiUrl);
       const response = await axios.get(
-        `${apiUrl}/waInstance${config.instanceId}/getStateInstance/${config.token}`,
+        `${apiUrl}/waInstance${encodeURIComponent(config.instanceId)}/getStateInstance/${encodeURIComponent(config.token)}`,
         { timeout: 8_000, maxRedirects: 0, validateStatus: () => true }
       );
       return { healthy: response.status === 200 && response.data?.stateInstance === 'authorized', detail: response.data?.stateInstance };

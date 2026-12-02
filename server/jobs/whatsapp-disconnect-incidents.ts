@@ -139,16 +139,17 @@ export async function reserveWhatsAppDisconnectAlert(input: {
 export async function resolveWhatsAppDisconnectIncident(input: {
   merchantId: number;
   instanceId: number;
-}): Promise<void> {
+}): Promise<boolean> {
   requirePositiveInteger(input.merchantId, 'merchant');
   requirePositiveInteger(input.instanceId, 'WhatsApp instance');
   await assertRuntimeSchema('WhatsApp disconnect alert incidents', INCIDENT_SCHEMA);
   const pool = await getPool();
   if (!pool) throw new Error('Database unavailable');
-  await pool.execute(
+  const [result] = await pool.execute(
     `UPDATE whatsapp_disconnect_incidents
         SET resolved_at = NOW(3), next_alert_at = NULL
       WHERE merchant_id = ? AND instance_id = ? AND resolved_at IS NULL`,
     [input.merchantId, input.instanceId],
   );
+  return Number((result as any)?.affectedRows || 0) > 0;
 }

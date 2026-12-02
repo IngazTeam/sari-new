@@ -465,12 +465,12 @@ async function processTextMessage(params: {
   customerPhone: string;
   customerName?: string;
   messageText: string;
-  imageUrl?: string; // GPT-4o Vision: URL of image sent by customer
-  mediaUrl?: string; // Download URL for documents/files
-  fileName?: string; // Original filename for documents
-  externalId?: string; // Green API idMessage — for dedup
-  isGroupMessage?: boolean; // true when reply goes to a group chat
-  senderName?: string; // Display name of the sender (for group multi-party context)
+  imageUrl?: string;
+  mediaUrl?: string;
+  fileName?: string;
+  externalId?: string;
+  isGroupMessage?: boolean;
+  senderName?: string;
   sourceProvider?: 'green_api' | 'meta_cloud';
 }): Promise<{ response: string; incomingMsgId?: number }> {
   try {
@@ -482,9 +482,8 @@ async function processTextMessage(params: {
       throw new InboundBusinessLimitError('message_limit');
     }
     
-    // Save incoming message (isProcessed=0 — will be set to 1 after WhatsApp send succeeds)
-    // FIX-RACE: If uniqueIndex blocks this insert (concurrent webhook), DuplicateMessageError
-    // is thrown and propagates up — no AI, no send, no duplicate response.
+    // Save incoming message (isProcessed=0 — set to 1 after send)
+    // FIX-RACE: If uniqueIndex blocks this insert, DuplicateMessageError propagates up.
     const incomingMsg = await createMessage({
       crmPurpose: params.isGroupMessage ? undefined : 'service',
       conversationId: params.conversationId,
@@ -743,11 +742,28 @@ export async function handleGreenAPIWebhook(
 
       if (outText && isUnquotedManualText(payload)
         && botSettings.takeoverCommandsEnabled && explicitOwnershipCommand(outText)) {
-        const result = await applyWhatsAppOwnershipCommand({ merchantId: instance.merchantId, instanceRecordId: instance.id,
-          customerPhone, messageId: payload.idMessage, text: outText });
-        return { success: true, message: result.duplicate ? 'Ownership command already observed'
-          : result.changed ? result.action === 'takeover' ? 'Human takeover activated (manual)' : 'Sari resumed with context'
-            : 'Ownership unchanged' };
+        if (!conv) {
+          conv = await getConversationByMerchantAndPhone(instance.merchantId, outgoingIdentity.customerPhone);
+          if (conv && outgoingIdentity.customerLid && !(conv as any).customerLid) {
+            await updateConversation(conv.id, {
+              chatJid: outgoingIdentity.chatJid,
+              customerLid: outgoingIdentity.customerLid,
+            } as any).catch(() => undefined);
+          }
+        }
+        const cmdPhone = conv?.customerPhone || customerPhone;
+        try {
+          const result = await applyWhatsAppOwnershipCommand({ merchantId: instance.merchantId, instanceRecordId: instance.id,
+            customerPhone: cmdPhone, messageId: payload.idMessage, text: outText });
+          return { success: true, message: result.duplicate ? 'Ownership command already observed'
+            : result.changed ? result.action === 'takeover' ? 'Human takeover activated (manual)' : 'Sari resumed with context'
+              : 'Ownership unchanged' };
+        } catch (cmdErr: any) {
+          if (cmdErr?.message === 'Command conversation unavailable') {
+            return { success: false, message: 'Ownership command skipped (conversation unavailable)' };
+          }
+          throw cmdErr;
+        }
       }
 
       // API callbacks were excluded by their transport event above. A familiar
@@ -772,6 +788,12 @@ export async function handleGreenAPIWebhook(
 
       if (!conv) {
         conv = await getConversationByMerchantAndPhone(instance.merchantId, outgoingIdentity.customerPhone);
+        if (conv && outgoingIdentity.customerLid && !(conv as any).customerLid) {
+          await updateConversation(conv.id, {
+            chatJid: outgoingIdentity.chatJid,
+            customerLid: outgoingIdentity.customerLid,
+          } as any).catch(() => undefined);
+        }
       }
 
       if (!conv) {
@@ -1084,10 +1106,18 @@ export async function handleGreenAPIWebhook(
             ? payload.idMessage
             : `inbound:v1:${inboundEventKey(instance.merchantId, providerKind, instanceId, payload.idMessage)}`;
           const [existing] = await pool.execute(
-            'SELECT id FROM messages WHERE externalId IN (?, ?) LIMIT 1',
-            [payload.idMessage, canonicalExternalId]
+            'SELECT id FROM messages WHERE externalId = ? LIMIT 1',
+            [payload.idMessage]
           );
-          if ((existing as any[])?.length > 0) {
+          let isDup = (existing as any[])?.length > 0;
+          if (!isDup && canonicalExternalId !== payload.idMessage) {
+            const [canonicalExisting] = await pool.execute(
+              'SELECT id FROM messages WHERE externalId = ? LIMIT 1',
+              [canonicalExternalId]
+            );
+            isDup = (canonicalExisting as any[])?.length > 0;
+          }
+          if (isDup) {
             console.log(`[Webhook] ⚡ Duplicate webhook ignored — idMessage ${payload.idMessage} already processed`);
             return { success: true, message: 'Duplicate webhook ignored' };
           }
@@ -1320,7 +1350,7 @@ export async function handleGreenAPIWebhook(
           instanceRecordId: instance.id,
           idempotencyKey: decisionReceipt.confirmationIdempotencyKey,
           kind: 'text',
-          to: customerPhone,
+          to: replyTarget,
           text: decision === 'withdrawn'
             ? 'تم إيقاف الرسائل التسويقية. لإعادة الاشتراك بإرادتك أرسل «اشترك في العروض».'
             : 'تم تسجيل موافقتك على الرسائل التسويقية. يمكنك إيقافها في أي وقت بإرسال «إلغاء الاشتراك».',
@@ -2047,7 +2077,7 @@ export async function handleGreenAPIWebhook(
           await executeAction({
             action,
             merchantId: instance.merchantId,
-            customerPhone: groupChatId || customerPhone,
+            customerPhone: replyTarget,
             customerName: customerName || undefined,
             customerMessage: messageText || undefined,
             conversationId,

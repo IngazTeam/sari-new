@@ -591,7 +591,7 @@ async function startServer() {
         }
       });
 
-      // Green API Partner API orphan-instance cleanup (hourly when Partner API is configured)
+      // Green API Partner & Pool orphan-instance reclamation (hourly)
       cron.schedule('15 * * * *', async () => {
         try {
           const { isGreenPartnerConfigured, cleanupExpiredPendingPartnerInstances } = await import('../channels/whatsapp/green-partner');
@@ -601,8 +601,13 @@ async function startServer() {
               console.log('[Cron] Reclaimed expired pending Green API partner instances', summary);
             }
           }
+          const { reclaimExpiredAssignedPoolInstances } = await import('../channels/whatsapp/instance-pool');
+          const poolSummary = await reclaimExpiredAssignedPoolInstances(3);
+          if (poolSummary.recycled > 0) {
+            console.log('[Cron] Reclaimed expired abandoned Green API pool instances', poolSummary);
+          }
         } catch (error) {
-          logError('[Cron] Green API partner cleanup failed', error);
+          logError('[Cron] Green API partner/pool cleanup failed', error);
         }
       });
 
