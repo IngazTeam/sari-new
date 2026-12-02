@@ -11,14 +11,48 @@ export function halalasToTapAmount(amountInHalalas: number): number {
   return Number((amountInHalalas / 100).toFixed(2));
 }
 
-export function normalizeSaudiPhone(phone: string): string {
-  let digits = phone.replace(/\D/g, '');
-  if (digits.startsWith('966')) digits = digits.slice(3);
-  if (digits.startsWith('0')) digits = digits.slice(1);
-  if (!/^5\d{8}$/.test(digits)) {
-    throw new Error('Invalid Saudi mobile number');
+const GCC_COUNTRY_RULES: Array<{ code: string; pattern: RegExp }> = [
+  { code: '966', pattern: /^5\d{8}$/ },
+  { code: '971', pattern: /^5\d{8}$/ },
+  { code: '965', pattern: /^[569]\d{7}$/ },
+  { code: '974', pattern: /^[3567]\d{7}$/ },
+  { code: '973', pattern: /^[36]\d{7}$/ },
+  { code: '968', pattern: /^[79]\d{7}$/ },
+];
+
+export function normalizeGccPhone(phone: string): {
+  countryCode: string;
+  nationalNumber: string;
+  e164: string;
+} {
+  let digits = String(phone || '').replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  for (const rule of GCC_COUNTRY_RULES) {
+    if (digits.startsWith(rule.code)) {
+      const national = digits.slice(rule.code.length).replace(/^0+/, '');
+      if (rule.pattern.test(national)) {
+        return {
+          countryCode: rule.code,
+          nationalNumber: national,
+          e164: `+${rule.code}${national}`,
+        };
+      }
+      throw new Error('Invalid GCC mobile number');
+    }
   }
-  return digits;
+  const saudiLocal = digits.startsWith('0') ? digits.slice(1) : digits;
+  if (/^5\d{8}$/.test(saudiLocal)) {
+    return {
+      countryCode: '966',
+      nationalNumber: saudiLocal,
+      e164: `+966${saudiLocal}`,
+    };
+  }
+  throw new Error('Invalid Saudi mobile number');
+}
+
+export function normalizeSaudiPhone(phone: string): string {
+  return normalizeGccPhone(phone).nationalNumber;
 }
 
 export function readPaymentLinkContext(metadata: string | null | undefined): {

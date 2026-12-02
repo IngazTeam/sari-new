@@ -40,7 +40,7 @@ export async function enqueueInbound(input: {
   const messageId = String(payload?.idMessage || '');
   const chatId = String(payload?.senderData?.chatId || '');
   if (payload?.typeWebhook !== 'incomingMessageReceived' || !account || account.length > 100
-      || !messageId || messageId.length > 255 || !/^[\d-]+@(?:c\.us|g\.us|s\.whatsapp\.net)$/.test(chatId)
+      || !messageId || messageId.length > 255 || !/^[\d-]+@(?:c\.us|g\.us|s\.whatsapp\.net|lid)$/.test(chatId)
       || !payload.messageData || typeof payload.messageData !== 'object') {
     throw new Error('Invalid inbound message identity');
   }
@@ -64,8 +64,23 @@ export async function enqueueInbound(input: {
   }
   const instance = instances[0];
   const eventKey = inboundEventKey(instance.merchantId, provider, account, messageId);
-  // Same customer is serialized across all numbers belonging to the same merchant.
-  const partitionKey = hash(instance.merchantId, chatId.replace('@s.whatsapp.net', '@c.us'));
+  // Same customer is serialized across all numbers belonging to the same merchant,
+  // including when Green API alternates between @lid and @c.us with senderPN present.
+  let canonicalPartitionChat = chatId.replace('@s.whatsapp.net', '@c.us');
+  if (canonicalPartitionChat.endsWith('@lid')) {
+    const senderPN = String(payload?.senderData?.senderPN || '').trim();
+    const sender = String(payload?.senderData?.sender || '').trim();
+    for (const candidate of [senderPN, sender]) {
+      if (candidate && /@(?:c\.us|s\.whatsapp\.net)$/.test(candidate)) {
+        const digits = candidate.split('@')[0].replace(/\D/g, '');
+        if (digits.length >= 7 && digits.length <= 15) {
+          canonicalPartitionChat = `${digits}@c.us`;
+          break;
+        }
+      }
+    }
+  }
+  const partitionKey = hash(instance.merchantId, canonicalPartitionChat);
   try {
     const [result] = await pool.execute<any>(
       `INSERT INTO whatsapp_inbound_jobs (merchant_id, instance_id, event_key, partition_key, source, payload_json)

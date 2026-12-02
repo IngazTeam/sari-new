@@ -467,7 +467,7 @@ export async function updateWhatsAppDeliveryStatus(input: {
   const pool = await getPool();
   if (!pool) throw new Error('Database unavailable');
   const [rows] = await pool.execute(
-    `SELECT d.id, d.status FROM whatsapp_message_deliveries d
+    `SELECT d.id, d.status, d.merchant_id, d.message_id FROM whatsapp_message_deliveries d
      JOIN whatsapp_instances i ON i.id = d.instance_id AND i.merchant_id = d.merchant_id
      WHERE d.provider = ? AND d.provider_message_id = ? AND d.direction = 'outgoing'
        AND i.provider = d.provider AND i.instance_id = ? LIMIT 2`,
@@ -488,7 +488,24 @@ export async function updateWhatsAppDeliveryStatus(input: {
      WHERE id = ? AND status = ?`,
     [input.status, input.errorCode?.slice(0, 100) || null, existing.id, currentStatus]
   );
-  return (result as any)?.affectedRows === 1 ? 'updated' : 'ignored';
+  const updated = (result as any)?.affectedRows === 1;
+  if (updated && existing.merchant_id && existing.message_id) {
+    try {
+      const [msgRows] = await pool.execute(
+        'SELECT conversationId FROM messages WHERE id = ? LIMIT 1',
+        [existing.message_id],
+      );
+      const conversationId = Number((msgRows as any[])?.[0]?.conversationId || 0);
+      if (conversationId > 0) {
+        const crmState = input.status === 'sent' ? 'accepted' : input.status;
+        const { emitCrmMessageDeliveryChanged } = await import('../../integrations/byaan-crm-bridge');
+        await emitCrmMessageDeliveryChanged(Number(existing.merchant_id), conversationId, Number(existing.message_id), crmState);
+      }
+    } catch {
+      // Non-fatal: CRM telemetry never blocks WhatsApp delivery state updates.
+    }
+  }
+  return updated ? 'updated' : 'ignored';
 }
 
 export async function recordInboundWhatsAppReceipt(input: {

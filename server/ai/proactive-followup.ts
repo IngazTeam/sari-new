@@ -7,7 +7,15 @@
 import { getPool } from '../db';
 import { assertRuntimeSchema } from '../db/schema-readiness';
 import { sendMerchantWhatsApp } from '../channels/whatsapp/service';
-import { AUTOMATIC_FOLLOWUP_SOURCE, AUTOMATIC_FOLLOWUP_TYPE, readAutomaticFollowup, resolveAutomaticFollowup, hasAutomaticFollowupProof } from './automatic-followup-context';
+import { AUTOMATIC_FOLLOWUP_SOURCE, AUTOMATIC_FOLLOWUP_TYPE, FOLLOWUP_TOUCH_DELAYS_HOURS, readAutomaticFollowup, resolveAutomaticFollowup, hasAutomaticFollowupProof } from './automatic-followup-context';
+
+export { FOLLOWUP_TOUCH_DELAYS_HOURS };
+
+export function resolveFollowupTouchStep(delayHours?: number | null): 1 | 2 | 3 {
+  if (typeof delayHours !== 'number' || !Number.isFinite(delayHours) || delayHours <= 8) return 1;
+  if (delayHours <= 36) return 2;
+  return 3;
+}
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { hasActiveCampaignConsent, withCampaignOptOutNotice } from '../automation/campaign-guard';
 import { CONTEXTUAL_FOLLOWUP_SOURCE, readContextualFollowup, resolveContextualFollowup, hasContextualFollowupProof } from './contextual-followup';

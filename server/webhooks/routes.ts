@@ -13,7 +13,8 @@ import {
   completeZidWebhook,
   failZidWebhook,
 } from './zid-security';
-import { getIntegrationByWebhookEndpoint } from '../db';
+import { getIntegrationByWebhookEndpoint, getWhatsAppInstanceByInstanceId } from '../db';
+import { triggerGreenApiYellowCardBreaker } from '../whatsapp/green-api-safety';
 import { enqueueCalendlyWebhookReceipt } from '../integrations/calendly-webhook-receipts';
 import {
   CALENDLY_ENDPOINT_PATTERN,
@@ -155,13 +156,25 @@ router.post('/greenapi', async (req: Request, res: Response) => {
         status,
         errorCode: status === 'failed' ? rawStatus : undefined,
       });
+      if (rawStatus === 'yellowCard') {
+        const instance = await getWhatsAppInstanceByInstanceId(instanceId).catch(() => undefined);
+        if (instance && (instance.provider || 'green_api') === 'green_api') {
+          const pauseMerchantId = instance.status === 'active' && instance.isPrimary === 1 ? instance.merchantId : undefined;
+          await triggerGreenApiYellowCardBreaker(instanceId, pauseMerchantId, 'green_api_yellow_card');
+          console.warn('[Green API Webhook] Yellow card circuit breaker triggered', {
+            instanceId,
+            merchantId: instance.merchantId,
+          });
+        }
+      }
       return res.status(200).json({ received: true, result });
     }
 
     console.log('[Green API Webhook] Received webhook event');
 
-    // Process webhook
-    const result = await acceptWhatsAppEvent(req.body, 'webhook');
+    // Process webhook with verified instance merchant binding
+    const verifiedInstance = await getWhatsAppInstanceByInstanceId(instanceId).catch(() => undefined);
+    const result = await acceptWhatsAppEvent(req.body, 'webhook', verifiedInstance?.merchantId);
 
     if (result.success) {
       return res.status(200).json({ message: result.message });

@@ -22,6 +22,15 @@ import {
   normalizeCampaignPhone,
   withCampaignOptOutNotice,
 } from './campaign-guard';
+import {
+  checkGreenApiWhatsAppExists,
+  computeGreenApiCampaignDelayMs,
+  getGreenApiDailyWarmupCap,
+  getGreenApiPacingStatePersistent,
+  isGreenApiLiveReplyActive,
+  isGreenApiYellowCardBlockedPersistent,
+  recordGreenApiCampaignSendPersistent,
+} from '../whatsapp/green-api-safety';
 
 const MAX_ATTEMPTS = 8;
 const STALE_LEASE_MINUTES = 5;
@@ -48,6 +57,10 @@ type CampaignContext = RowDataPacket & CampaignDeliveryRow & {
   imageUrl: string | null;
   merchantStatus: string;
   timezone: string | null;
+  instanceProvider?: string | null;
+  instanceId?: string | null;
+  instanceApiUrl?: string | null;
+  instanceCreatedAt?: Date | string | null;
 };
 
 type CampaignState = RowDataPacket & {
@@ -170,6 +183,7 @@ export async function enqueueCampaignDeliveries(input: {
   merchantId: number;
   expectedDefinition: string;
   recipients: Array<{ customerId?: number | null; phone: string }>;
+  delayMinutes?: number;
 }): Promise<{ queued: number }> {
   if (!Number.isSafeInteger(input.campaignId) || input.campaignId <= 0) throw new CampaignDispatchConflictError();
   if (!Number.isSafeInteger(input.merchantId) || input.merchantId <= 0) throw new CampaignDispatchConflictError();
@@ -198,13 +212,25 @@ export async function enqueueCampaignDeliveries(input: {
     assertCampaignContent(campaign.message, campaign.imageUrl);
     const authority=await lockCampaignOccasionAuthority(connection,merchant,campaign,'admission');
     const weeklyAuthority=await lockCampaignScheduledAuthority(connection,merchant,campaign,'admission');
+    const delayMinutes = Number.isSafeInteger(input.delayMinutes) && Number(input.delayMinutes) > 0
+      ? Math.min(Number(input.delayMinutes), 10080)
+      : 0;
     for (const recipient of recipients) {
-      await connection.execute(
-        `INSERT INTO campaign_delivery_outbox
-          (campaign_id, merchant_id, customer_id, customer_phone, status, attempts, available_at)
-         VALUES (?, ?, ?, ?, 'pending', 0, NOW(3))`,
-        [input.campaignId, input.merchantId, recipient.customerId, recipient.phone],
-      );
+      if (delayMinutes > 0) {
+        await connection.execute(
+          `INSERT INTO campaign_delivery_outbox
+            (campaign_id, merchant_id, customer_id, customer_phone, status, attempts, available_at)
+           VALUES (?, ?, ?, ?, 'pending', 0, TIMESTAMPADD(MINUTE, ?, NOW(3)))`,
+          [input.campaignId, input.merchantId, recipient.customerId, recipient.phone, delayMinutes],
+        );
+      } else {
+        await connection.execute(
+          `INSERT INTO campaign_delivery_outbox
+            (campaign_id, merchant_id, customer_id, customer_phone, status, attempts, available_at)
+           VALUES (?, ?, ?, ?, 'pending', 0, NOW(3))`,
+          [input.campaignId, input.merchantId, recipient.customerId, recipient.phone],
+        );
+      }
     }
     const [claimed] = await connection.execute(
       `UPDATE campaigns
@@ -508,10 +534,13 @@ async function loadCampaignContext(row: CampaignDeliveryRow): Promise<CampaignCo
     `SELECT o.id, o.campaign_id, o.merchant_id, o.customer_id, o.customer_phone,
             o.attempts, o.processing_token, o.quota_subscription_id, o.quota_reserved,
             c.status AS campaignStatus, c.message, c.imageUrl,
-            m.status AS merchantStatus, m.timezone
+            m.status AS merchantStatus, m.timezone,
+            wi.provider AS instanceProvider, wi.instance_id AS instanceId,
+            wi.api_url AS instanceApiUrl, wi.created_at AS instanceCreatedAt
        FROM campaign_delivery_outbox o
        INNER JOIN campaigns c ON c.id = o.campaign_id AND c.merchantId = o.merchant_id
        INNER JOIN merchants m ON m.id = o.merchant_id
+       LEFT JOIN whatsapp_instances wi ON wi.merchant_id = o.merchant_id AND wi.is_primary = 1 AND wi.status = 'active'
       WHERE o.id = ? AND o.status = 'processing' AND o.processing_token = ? LIMIT 1`,
     [row.id, row.processing_token],
   );
@@ -545,6 +574,55 @@ async function dispatchDelivery(row: CampaignDeliveryRow): Promise<void> {
     return;
   }
 
+  const isGreenApiInstance = context.instanceProvider === 'green_api' && Boolean(context.instanceId);
+  if (isGreenApiInstance && context.instanceId) {
+    if (await isGreenApiYellowCardBlockedPersistent(context.instanceId)) {
+      await deferWithoutAttempt(row, 'green_api_yellow_card', 3600);
+      return;
+    }
+    if (isGreenApiLiveReplyActive(context.instanceId)) {
+      await deferWithoutAttempt(row, 'green_api_live_reply_priority', 5);
+      return;
+    }
+    const warmupCap = getGreenApiDailyWarmupCap(context.instanceCreatedAt);
+    const pacing = await getGreenApiPacingStatePersistent(context.instanceId);
+    if (pacing.dailyCount >= warmupCap) {
+      await deferWithoutAttempt(row, 'green_api_daily_warmup_cap', 3600);
+      return;
+    }
+    const nowMs = Date.now();
+    if (pacing.nextAllowedAt > nowMs) {
+      const delayMs = Math.max(pacing.nextAllowedAt - nowMs, computeGreenApiCampaignDelayMs());
+      await deferWithoutAttempt(row, 'green_api_pacing', Math.max(1, Math.ceil(delayMs / 1000)));
+      return;
+    }
+    if (process.env.SARI_GREEN_API_CHECK_WHATSAPP === 'true') {
+      try {
+        const dbMod = await import('../db');
+        const inst = typeof dbMod.getPrimaryWhatsAppInstance === 'function'
+          ? await dbMod.getPrimaryWhatsAppInstance(context.merchant_id)
+          : undefined;
+        if (
+          inst?.instanceId
+          && inst?.token
+          && (inst.provider || 'green_api') === 'green_api'
+          && inst.instanceId === context.instanceId
+        ) {
+          const exists = await checkGreenApiWhatsAppExists(
+            { instanceId: inst.instanceId, token: inst.token, apiUrl: inst.apiUrl ?? context.instanceApiUrl },
+            context.customer_phone,
+          );
+          if (!exists) {
+            await writeTerminalState(row, 'suppressed', 'whatsapp_not_registered');
+            return;
+          }
+        }
+      } catch {
+        // Fail open on transient lookup/check errors
+      }
+    }
+  }
+
   const capacity = await reserveDispatchCapacity(row);
   if (!capacity.accepted) {
     if (capacity.reason === 'provider_rate') {
@@ -570,6 +648,9 @@ async function dispatchDelivery(row: CampaignDeliveryRow): Promise<void> {
     });
   } catch (error) {
     if (error instanceof WhatsAppDeliveryStateError) {
+      if (isGreenApiInstance && context.instanceId) {
+        await recordGreenApiCampaignSendPersistent(context.instanceId, computeGreenApiCampaignDelayMs());
+      }
       try {
         await writeTerminalState(row, 'manual_review', 'ambiguous_provider_outcome');
       } catch {
@@ -583,6 +664,14 @@ async function dispatchDelivery(row: CampaignDeliveryRow): Promise<void> {
 
   try {
     const evidence = campaignDeliveryEvidence({status:result.status,provider_message_id:result.providerMessageId,error_code:result.errorCode});
+    const touchedProvider = !result.duplicate && (
+      evidence === 'accepted'
+      || result.errorCode === 'provider_unreachable'
+      || /^http_/.test(result.errorCode || '')
+    );
+    if (isGreenApiInstance && context.instanceId && touchedProvider) {
+      await recordGreenApiCampaignSendPersistent(context.instanceId, computeGreenApiCampaignDelayMs());
+    }
     if (evidence === 'accepted') {
       await writeTerminalState(row, 'sent', null);
       return;

@@ -57,6 +57,7 @@ export interface SalesArsenal {
   crossSellSuggestions: { productName: string; reason: string }[];
   upcomingBookings: { serviceName: string; date: string }[];
   availableServices: { name: string; price: number }[];
+  verifiedSocialProof?: { totalReviews?: number; averageRating?: number; verifiedOrdersCount?: number };
 }
 
 export type PersuasionStrategy =
@@ -167,7 +168,7 @@ export async function loadArsenal(
  */
 export function selectPersuasion(
   profile: CustomerProfile, arsenal: SalesArsenal, intent: CustomerIntent, lastSentiment: string, usedTactics: string[],
-  turn: { customerMessage: string; lastAssistantMessage?: string } = { customerMessage: '' },
+  turn: { customerMessage: string; lastAssistantMessage?: string; objection?: string | null; objectionRound?: number } = { customerMessage: '' },
 ): PersuasionPlan {
   const goal = decideSalesTurnGoal({ intent, ...turn });
   if (['respect_decline', 'resolve_existing_order', 'explain_requested_information', 'confirm_agreement'].includes(goal)
@@ -175,21 +176,46 @@ export function selectPersuasion(
   const used = usedTactics || [];
   // Solve the current problem before considering a basket, loyalty or an incentive.
   if (['angry', 'frustrated'].includes(lastSentiment)) return { strategy: 'empathy_resolve', prompt: buildEmpathyPrompt() };
-  if (asksAboutDiscount(turn.customerMessage) && arsenal.activeDiscounts?.length) {
-    return { strategy: 'proactive_discount', prompt: salesDiscountPrompt(arsenal.activeDiscounts.slice(0,1)), sweetener: arsenal.activeDiscounts[0].code };
+  const round3PriceConcession = turn.objection === 'price' && (turn.objectionRound ?? 0) >= 3
+    && !/بدون\s*(?:خصم|كوبون)|لا أريد|ما أبي|no\s+discount/i.test(turn.customerMessage);
+  if ((asksAboutDiscount(turn.customerMessage) || round3PriceConcession) && arsenal.activeDiscounts?.length && !used.includes('proactive_discount')) {
+    return { strategy: 'proactive_discount', prompt: salesDiscountPrompt(arsenal.activeDiscounts.slice(0, 1)), sweetener: arsenal.activeDiscounts[0].code };
+  }
+  const hasVerifiedSocialProof = Boolean(
+    arsenal.verifiedSocialProof &&
+    ((arsenal.verifiedSocialProof.verifiedOrdersCount ?? 0) > 0 || (arsenal.verifiedSocialProof.totalReviews ?? 0) > 0)
+  );
+  if (intent === 'hesitating' && hasVerifiedSocialProof && !used.includes('social_proof')
+    && !/غالي|سعر|يناسب|أغلى|expensive/i.test(turn.customerMessage)) {
+    return { strategy: 'social_proof', prompt: buildSocialProofPrompt(arsenal.verifiedSocialProof!) };
   }
   if (goal === 'understand_objection' || goal === 'compare_suitable_options') return {
     strategy: 'value_comparison', prompt: '\nعالج السبب الحالي للاعتراض أو المقارنة بخصائص موثقة مرتبطة بالاحتياج. إن لم يتضح السبب اسأل عنه مرة واحدة. لا تفترض أن الخصم أو الشهادة أو رأي عملاء آخرين هو الحل.\n',
   };
-  if (arsenal.abandonedCart && /السلة|سلتي|cart/i.test(turn.customerMessage) && !used.includes('cart_recovery')) {
-    const prompt=salesCartPrompt(arsenal.abandonedCart);
-    if(prompt)return { strategy: 'cart_recovery', prompt };
+  if (arsenal.abandonedCart && !used.includes('cart_recovery')
+    && (/السلة|سلتي|cart/i.test(turn.customerMessage) || intent === 'returning' || intent === 'inquiring' || profile?.customerTier === 'at_risk')) {
+    const prompt = salesCartPrompt(arsenal.abandonedCart);
+    if (prompt) return { strategy: 'cart_recovery', prompt };
   }
-  if (/نقاط|ولاء|مكافآت|points|loyalty|rewards/i.test(turn.customerMessage) && (arsenal.loyaltyPoints || 0) > 0) {
+  if ((arsenal.loyaltyPoints || 0) > 0 && !used.includes('loyalty_reward')
+    && (/نقاط|ولاء|مكافآت|points|loyalty|rewards/i.test(turn.customerMessage) || profile?.customerTier === 'vip' || profile?.customerTier === 'loyal' || intent === 'returning')) {
     return { strategy: 'loyalty_reward', prompt: buildLoyaltyPrompt(arsenal.loyaltyPoints, arsenal.loyaltyTier, arsenal.availableRewards) };
   }
-  if (/مكمل|إكسسوار|اكسسوار|accessor|complement/i.test(turn.customerMessage) && arsenal.crossSellSuggestions?.length && !used.includes('cross_sell')) {
+  if (arsenal.crossSellSuggestions?.length && !used.includes('cross_sell')
+    && (/مكمل|إكسسوار|اكسسوار|accessor|complement/i.test(turn.customerMessage) || intent === 'returning' || ((profile?.purchaseHistory?.length ?? 0) > 0 && intent === 'inquiring'))) {
     return { strategy: 'cross_sell', prompt: buildCrossSellPrompt(arsenal.crossSellSuggestions) };
+  }
+  if ((arsenal.upcomingBookings?.length || arsenal.availableServices?.length) && !used.includes('booking_followup')
+    && (intent === 'returning' || (intent === 'inquiring' && /حجز|موعد|خدم|جلسة|booking|appointment|service/i.test(turn.customerMessage)))) {
+    return { strategy: 'booking_followup', prompt: buildBookingFollowupPrompt(arsenal.upcomingBookings || [], arsenal.availableServices || []) };
+  }
+  if (hasVerifiedSocialProof && !used.includes('social_proof') && ['browsing', 'inquiring', 'hesitating'].includes(intent)) {
+    return { strategy: 'social_proof', prompt: buildSocialProofPrompt(arsenal.verifiedSocialProof!) };
+  }
+  if (arsenal.bestSellers?.length && !used.includes('smart_upsell')
+    && (intent === 'inquiring' || intent === 'returning')
+    && (profile?.preferences?.prefersQuality || profile?.preferences?.qualityFocused || profile?.customerTier === 'vip' || arsenal.bestSellers.length >= 2)) {
+    return { strategy: 'smart_upsell', prompt: buildSmartUpsellPrompt(arsenal.bestSellers) };
   }
   return { strategy: 'none', prompt: '' };
 }
@@ -197,6 +223,19 @@ export function selectPersuasion(
 // ═══════════════════════════════════════════════════════════════
 // Prompt Builders
 // ═══════════════════════════════════════════════════════════════
+
+function buildSocialProofPrompt(proof: NonNullable<SalesArsenal['verifiedSocialProof']>): string {
+  const facts: string[] = [];
+  if ((proof.verifiedOrdersCount ?? 0) > 0) facts.push(`عدد الطلبات الموثقة: ${proof.verifiedOrdersCount}`);
+  if ((proof.totalReviews ?? 0) > 0) facts.push(`عدد التقييمات الموثقة: ${proof.totalReviews}`);
+  if ((proof.averageRating ?? 0) > 0) facts.push(`متوسط التقييم: ${proof.averageRating}/5`);
+  return `\n## ⭐ دليل اجتماعي موثق من بيانات المتجر:\n- ${facts.join(' | ')}\n- اذكر هذه الأرقام الموثقة فقط كما هي إذا أفادت في طمأنة العميل، ولا تخترع أي شهادة أو رقم إضافي.\n`;
+}
+
+function buildSmartUpsellPrompt(bestSellers: { name: string; price: number }[]): string {
+  const top = bestSellers.slice(0, 2).map(p => `"${sanitizeForArsenalPrompt(p.name)}"${p.price > 0 ? ` (${p.price} ريال)` : ''}`).join(' أو ');
+  return `\n## 📈 ترقية ذكية حسب احتياج العميل:\n- الخيارات الأعلى طلباً في المتجر: ${top}\n- اعرض الترقية فقط إذا كانت تخدم احتياج العميل الفعلي بعد الإجابة على طلبه الأساسي، ودون أي إلحاح.\n`;
+}
 
 function buildEmpathyPrompt(): string {
   let prompt = `\n## ⚠️ العميل غاضب/محبط — استراتيجية التعاطف:\n`;

@@ -72,8 +72,8 @@ export default function PaymentLinkCheckout() {
                 <Input id="customer-name" autoComplete="name" required minLength={2} maxLength={120} value={customerName} onChange={e => setCustomerName(e.target.value)} />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="customer-phone">رقم الجوال السعودي</Label>
-                <Input id="customer-phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="05xxxxxxxx" required minLength={9} maxLength={20} value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} />
+                <Label htmlFor="customer-phone">رقم الجوال (السعودية أو دول الخليج)</Label>
+                <Input id="customer-phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="05xxxxxxxx / 9715xxxxxxxx" required minLength={9} maxLength={20} value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="customer-email">البريد الإلكتروني (اختياري)</Label>

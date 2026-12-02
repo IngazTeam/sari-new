@@ -11,11 +11,14 @@ import {
   getExpiringSubscriptions,
   getMerchantById,
   getMerchantSubscriptionById,
+  getPool,
+  getPrimaryWhatsAppInstance,
   getSubscriptionPlanById,
   getWhatsappConnectionByMerchantId,
   updateMerchantSubscription,
   updateMerchantSubscriptionStatus,
 } from '../db';
+import { buildPublicUrl } from '../utils/public-url';
 
 import { subscriptionTimestamp } from '../../shared/subscription-usage';
 import { billingCurrency, billingPriceMinor } from '../subscriptions/billing-price';
@@ -263,67 +266,128 @@ async function sendExpiryNotification(
  */
 export async function autoRenewSubscriptions(): Promise<{ success: number; failed: number }> {
 	try {
-		console.log('[Subscription Manager] Processing auto-renewals...');
+		console.log('[Subscription Manager] Processing governed renewal reminders...');
 
-		// Get subscriptions expiring in the next 24 hours with auto-renewal enabled
-		const expiringSubscriptions = await getExpiringSubscriptions(1);
-		const autoRenewSubscriptions = expiringSubscriptions.filter(s => s.autoRenew);
+		// Detect active subscriptions expiring within 3 days (<= 3 days & on expiry day)
+		const expiringSubscriptions = await getExpiringSubscriptions(3);
+		const autoRenewSubscriptions = expiringSubscriptions.filter(
+			s => s.status === 'active' && Boolean(s.autoRenew)
+		);
 
 		if (autoRenewSubscriptions.length === 0) {
-			console.log('[Subscription Manager] No subscriptions to auto-renew');
+			console.log('[Subscription Manager] No subscriptions due for renewal reminder');
 			return { success: 0, failed: 0 };
 		}
 
 		let successCount = 0;
 		let failedCount = 0;
+		const pool = await getPool();
+		const plansUrl = buildPublicUrl('/merchant/subscription/plans');
 
 		for (const subscription of autoRenewSubscriptions) {
 			try {
-				// Get plan details
 				const plan = await getSubscriptionPlanById(subscription.planId!);
 				if (!plan) {
 					throw new Error('Plan not found');
 				}
 
-				// Get merchant details
 				const merchant = await getMerchantById(subscription.merchantId);
 				if (!merchant) {
 					throw new Error('Merchant not found');
 				}
 
-				// Calculate amount
-				const amount = subscription.billingCycle === 'monthly'
-					? parseFloat(plan.monthlyPrice)
-					: parseFloat(plan.yearlyPrice);
+				const endMs = new Date(subscription.endDate).getTime();
+				const daysRemaining = Math.max(0, Math.ceil((endMs - Date.now()) / 86_400_000));
+				const reminderStage = daysRemaining === 0 ? 'expiry_day' : 'three_day_window';
+				const cycleKey = new Date(endMs).toISOString().slice(0, 10);
+				const idempotencyKey = `sub-renewal:${subscription.id}:${reminderStage}:${cycleKey}`;
 
-				// Create charge in Tap
-				// Note: In production, you would need to store customer payment method ID
-				// For now, we'll create a transaction record and send a payment link
+				// Idempotency guard: never spam the same merchant within the same reminder stage & cycle
+				if (pool) {
+					const [existingDeliveries] = await pool.execute<any[]>(
+						`SELECT id FROM whatsapp_message_deliveries
+						  WHERE merchant_id = ? AND idempotency_key = ?
+						  LIMIT 1`,
+						[subscription.merchantId, idempotencyKey],
+					);
+					if (Array.isArray(existingDeliveries) && existingDeliveries.length > 0) {
+						continue;
+					}
+				}
 
-				const transaction = await createPaymentTransaction({
-					merchantId: subscription.merchantId,
-					subscriptionId: subscription.id,
-					type: 'renewal',
-					amount: amount.toString(),
-					currency: plan.currency,
-					status: 'pending',
-					paymentMethod: 'tap',
-					metadata: JSON.stringify({
-						autoRenewal: true,
-						billingCycle: subscription.billingCycle,
-					}),
-				});
+				const rawPrice = subscription.billingCycle === 'monthly'
+					? plan.monthlyPrice
+					: plan.yearlyPrice;
+				const amount = parseFloat(String(rawPrice ?? ''));
+				if (!Number.isFinite(amount) || amount <= 0) {
+					console.warn(`[Subscription Manager] Skipping renewal reminder for subscription ${subscription.id}: invalid ${subscription.billingCycle} price (${String(rawPrice)})`);
+					failedCount++;
+					continue;
+				}
 
-				// TODO: Create Tap charge and send payment link to merchant
-				// For now, we'll just log it
-				console.log(`[Subscription Manager] Auto-renewal initiated for subscription ${subscription.id}`);
+				// Create pending renewal transaction only if none exists in the current 7-day cycle; never silently charge cards
+				let hasPendingTx = false;
+				if (pool) {
+					const [pendingTx] = await pool.execute<any[]>(
+						`SELECT id FROM payment_transactions
+						  WHERE merchant_id = ? AND subscription_id = ? AND type = 'renewal' AND status = 'pending'
+						    AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
+						  LIMIT 1`,
+						[subscription.merchantId, subscription.id],
+					);
+					hasPendingTx = Array.isArray(pendingTx) && pendingTx.length > 0;
+				}
+				if (!hasPendingTx) {
+					await createPaymentTransaction({
+						merchantId: subscription.merchantId,
+						subscriptionId: subscription.id,
+						type: 'renewal',
+						amount: amount.toFixed(2),
+						currency: plan.currency,
+						status: 'pending',
+						paymentMethod: 'tap',
+						metadata: JSON.stringify({
+							autoRenewal: true,
+							billingCycle: subscription.billingCycle,
+							cycleKey,
+							reminderStage,
+							plansUrl,
+						}),
+					});
+				}
 
-				successCount++;
+				const reminderMessage = daysRemaining === 0
+					? `تنبيه تجديد الاشتراك (${plan.name}): ينتهي اشتراكك اليوم.\nيرجى إتمام التجديد عبر بوابة الدفع في صفحة الباقات:\n${plansUrl}`
+					: `تنبيه تجديد الاشتراك (${plan.name}): يتبقى ${daysRemaining} يوم/أيام على انتهاء اشتراكك.\nيمكنك إتمام التجديد بأمان من صفحة الباقات:\n${plansUrl}`;
+
+				let delivered = false;
+				if (merchant.phone) {
+					const primaryInstance = await getPrimaryWhatsAppInstance(subscription.merchantId).catch(() => null);
+					if (primaryInstance && primaryInstance.status === 'active') {
+						const { sendMerchantWhatsApp } = await import('../channels/whatsapp/service');
+						const sendResult = await sendMerchantWhatsApp({
+							merchantId: subscription.merchantId,
+							instanceRecordId: primaryInstance.id,
+							idempotencyKey,
+							kind: 'text',
+							to: merchant.phone,
+							text: reminderMessage,
+						});
+						delivered = Boolean((sendResult as { accepted?: boolean } | null)?.accepted);
+					}
+				}
+
+				if (delivered) {
+					console.log(`[Subscription Manager] Governed renewal reminder sent for subscription ${subscription.id} (${reminderStage})`);
+					successCount++;
+				} else {
+					console.warn(`[Subscription Manager] Renewal reminder not delivered for subscription ${subscription.id} (missing phone/instance or unaccepted delivery)`);
+					failedCount++;
+				}
 			} catch (error) {
-				console.error(`[Subscription Manager] Error auto-renewing subscription ${subscription.id}:`, error);
+				console.error(`[Subscription Manager] Error processing renewal reminder for subscription ${subscription.id}:`, error);
 				failedCount++;
 
-				// Send failure notification to merchant
 				try {
 					await sendAutoRenewalFailureNotification(subscription.merchantId);
 				} catch (notifError) {
@@ -332,7 +396,7 @@ export async function autoRenewSubscriptions(): Promise<{ success: number; faile
 			}
 		}
 
-		console.log(`[Subscription Manager] Auto-renewal completed: ${successCount} success, ${failedCount} failed`);
+		console.log(`[Subscription Manager] Governed renewal reminders completed: ${successCount} success, ${failedCount} failed`);
 		return { success: successCount, failed: failedCount };
 	} catch (error) {
 		console.error('[Subscription Manager] Error processing auto-renewals:', error);

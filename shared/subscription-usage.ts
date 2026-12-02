@@ -3,6 +3,8 @@ export const TRIAL_USAGE_LIMITS = {
   maxConversations: 100,
   maxMessages: -1,
   maxVoiceMessages: 20,
+  maxCustomers: 100,
+  maxWhatsAppNumbers: 1,
 } as const;
 
 type SubscriptionTerm = { status: string; endDate: string; trialEndsAt?: string | null };

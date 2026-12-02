@@ -18,6 +18,12 @@ import {
   completeWhatsAppRequest,
 } from '../db';
 import { deriveGreenWebhookToken } from '../channels/whatsapp/green-webhook-token';
+import { buildGreenApiWebhookSettings } from './green-api-safety';
+import { canonicalWhatsAppPhoneDigits } from '../channels/whatsapp/instance-ownership';
+import { reserveApiRateLimit } from '../api/distributed-rate-limit';
+import { isGreenPartnerConfigured, createPartnerInstance, deletePartnerInstance } from '../channels/whatsapp/green-partner';
+import { claimPoolInstanceForMerchant, notifySuperAdminPoolAlert, releasePoolInstanceClaim } from '../channels/whatsapp/instance-pool';
+import { TRIAL_USAGE_LIMITS } from '../../shared/subscription-usage';
 
 export type RequestSource = 'current' | 'legacy';
 export type RequestRef = { requestId: number; source: RequestSource };
@@ -42,13 +48,14 @@ export async function listWorkspaceRequests(merchantId: number) {
 
 export async function workspaceUsage(merchantId: number) {
   const [instances, subscription] = await Promise.all([getWhatsAppInstancesByMerchantId(merchantId), getMerchantCurrentSubscription(merchantId)]);
+  const isPlanlessTrial = subscription?.status === 'trial' && !subscription.planId;
   const plan = subscription?.planId ? await getSubscriptionPlanById(subscription.planId) : null;
-  const known = !subscription || !!plan && Number.isSafeInteger(plan.maxWhatsAppNumbers) && plan.maxWhatsAppNumbers >= 0;
-  const max = known ? plan?.maxWhatsAppNumbers ?? 0 : null;
+  const known = !subscription || isPlanlessTrial || (!!plan && Number.isSafeInteger(plan.maxWhatsAppNumbers) && plan.maxWhatsAppNumbers >= 0);
+  const max = !known ? null : isPlanlessTrial ? TRIAL_USAGE_LIMITS.maxWhatsAppNumbers : plan?.maxWhatsAppNumbers ?? 0;
   return { current: instances.filter(i => i.status === 'active').length, total: instances.length, max,
     remaining: max === null ? null : Math.max(0, max - instances.length),
     percentage: max === null ? null : max === 0 ? (instances.length ? 100 : 0) : Math.min(100, instances.length / max * 100),
-    known, planName: plan?.name ?? '' };
+    known, planName: isPlanlessTrial ? 'trial' : (plan?.name ?? '') };
 }
 
 async function ownedRequest(merchantId: number, ref: RequestRef) {
@@ -77,7 +84,7 @@ async function greenRequest(credentials: Credentials, method: string, body?: Rec
   } catch { throw failed(); }
 }
 
-export async function greenWorkspaceCall(credentials: Credentials, method: 'qr' | 'getStateInstance' | 'getSettings' | 'logout' | 'setSettings', body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function greenWorkspaceCall(credentials: Credentials, method: 'qr' | 'getStateInstance' | 'getSettings' | 'logout' | 'setSettings' | 'getAuthorizationCode', body?: Record<string, unknown>): Promise<Record<string, unknown>> {
   const data = await greenRequest(credentials, method, body);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw failed();
   return data as Record<string, unknown>;
@@ -115,9 +122,14 @@ async function verifyConnection(merchantId: number, credentials: Credentials, ex
   if (owner && owner.id !== existing?.id) throw new TRPCError({ code: 'CONFLICT', message: 'Phone ownership conflict' });
   if (existing?.status !== 'active' || existing.phoneNumber !== phone || forceWebhook) {
     const webhookUrl = `${process.env.VITE_APP_URL || 'https://sary.live'}/api/webhooks/greenapi`;
-    const webhook = await greenWorkspaceCall(credentials, 'setSettings', { webhookUrl,
-      webhookUrlToken: `Bearer ${deriveGreenWebhookToken(credentials.instanceId, credentials.token)}`,
-      incomingWebhook: 'yes', outgoingWebhook: 'yes', outgoingMessageWebhook: 'yes', outgoingAPIMessageWebhook: 'yes', stateWebhook: 'yes', statusInstanceWebhook: 'yes' });
+    const webhook = await greenWorkspaceCall(
+      credentials,
+      'setSettings',
+      buildGreenApiWebhookSettings({
+        webhookUrl,
+        webhookUrlToken: `Bearer ${deriveGreenWebhookToken(credentials.instanceId, credentials.token)}`,
+      }),
+    );
     if (webhook.saveSettings !== true) throw failed();
     const connectedAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
     if (existing) await updateWhatsAppInstance(existing.id, { status: activate ? 'active' : existing.status, phoneNumber: phone, connectedAt, webhookUrl });
@@ -160,4 +172,261 @@ export async function reconnectWorkspaceInstance(merchantId: number, instanceId:
   // Preserve the last verified number and request history; canonical update elects a replacement primary.
   await updateWhatsAppInstance(instance.id, { status: 'inactive' });
   return { success: true as const };
+}
+
+async function enforceWorkspaceRateLimit(policy: {
+  namespace: string;
+  identity: string;
+  maxRequests: number;
+  windowMs: number;
+}, message: string): Promise<void> {
+  try {
+    const decision = await reserveApiRateLimit(policy);
+    if (!decision.allowed) {
+      throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message });
+    }
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    if (process.env.NODE_ENV === 'production') {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Rate limiter unavailable' });
+    }
+  }
+}
+
+/**
+ * Waterfall self-service WhatsApp provisioning:
+ * 1. Reuse existing open (approved/pending) request to avoid duplicate claims/billing.
+ * 2. Green API Partner API if configured (`GREEN_API_PARTNER_TOKEN`).
+ * 3. Pre-warmed `whatsapp_instance_pool` (with automatic Super Admin alert on low/empty).
+ * 4. Standard manual `'pending'` request fallback + urgent Super Admin empty-pool alert.
+ */
+export async function autoProvisionWorkspaceWhatsApp(
+  merchantId: number,
+  opts?: { phoneNumber?: string; businessName?: string },
+): Promise<{
+  mode: 'existing_approved' | 'existing_pending' | 'partner' | 'pool' | 'manual_pending';
+  requestId: number;
+  source: RequestSource;
+  readyForPairing: boolean;
+}> {
+  const dbMod = await import('../db');
+  const pool = typeof dbMod.getPool === 'function' ? await dbMod.getPool().catch(() => null) : null;
+  const lockName = `sari:wa-provision:${merchantId}`;
+  let lockConn: any = null;
+  let locked = false;
+
+  try {
+    if (pool) {
+      lockConn = await pool.getConnection();
+      const [lockRows] = await lockConn.execute('SELECT GET_LOCK(?, 5) AS acquired', [lockName]);
+      if (Number((lockRows as any[])?.[0]?.acquired) !== 1) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'Provisioning already in progress for this store' });
+      }
+      locked = true;
+    }
+
+    const usage = await workspaceUsage(merchantId);
+    if (!usage.known || usage.max === null || usage.remaining === null || usage.remaining <= 0) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Subscription limit prevents adding another WhatsApp number' });
+    }
+
+    const existingRequests = await listWorkspaceRequests(merchantId);
+    const openApproved = existingRequests.find(r => r.status === 'approved');
+    if (openApproved) {
+      return {
+        mode: 'existing_approved',
+        requestId: openApproved.id,
+        source: openApproved.source,
+        readyForPairing: true,
+      };
+    }
+    const openPending = existingRequests.find(r => r.status === 'pending');
+    if (openPending) {
+      return {
+        mode: 'existing_pending',
+        requestId: openPending.id,
+        source: openPending.source,
+        readyForPairing: false,
+      };
+    }
+
+    await enforceWorkspaceRateLimit(
+      {
+        namespace: 'whatsapp:auto_provision',
+        identity: String(merchantId),
+        maxRequests: 3,
+        windowMs: 24 * 60 * 60 * 1000,
+      },
+      'Daily WhatsApp provisioning limit reached. Please try again tomorrow.',
+    );
+
+    const webhookUrlBase = (process.env.VITE_APP_URL || 'https://sary.live').replace(/\/+$/, '');
+    const webhookUrl = `${webhookUrlBase}/api/webhooks/greenapi`;
+    const nowDb = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const phoneNumber = opts?.phoneNumber?.trim() || null;
+    const businessName = opts?.businessName?.trim() || null;
+
+    if (isGreenPartnerConfigured()) {
+      let createdPartner: Awaited<ReturnType<typeof createPartnerInstance>> | null = null;
+      try {
+        createdPartner = await createPartnerInstance({ webhookUrl });
+        const request = await dbMod.createWhatsAppRequest({
+          merchantId,
+          phoneNumber,
+          businessName,
+          status: 'approved',
+          instanceId: createdPartner.instanceId,
+          token: createdPartner.token,
+          apiUrl: createdPartner.apiUrl,
+          reviewedAt: nowDb,
+        });
+        if (!request) throw failed();
+        return {
+          mode: 'partner',
+          requestId: request.id,
+          source: 'current',
+          readyForPairing: true,
+        };
+      } catch (partnerErr) {
+        if (createdPartner?.instanceId) {
+          await deletePartnerInstance(createdPartner.instanceId).catch(() => undefined);
+        }
+        console.warn('[WhatsAppProvision] Partner API failed, falling back to pool:', {
+          merchantId,
+          error: partnerErr instanceof Error ? partnerErr.message : 'unknown_error',
+        });
+      }
+    }
+
+    let poolExhausted = false;
+    let claimedPool: Awaited<ReturnType<typeof claimPoolInstanceForMerchant>> | null = null;
+    try {
+      claimedPool = await claimPoolInstanceForMerchant({ merchantId, webhookUrlBase });
+      if (claimedPool) {
+        const request = await dbMod.createWhatsAppRequest({
+          merchantId,
+          phoneNumber,
+          businessName,
+          status: 'approved',
+          instanceId: claimedPool.instanceId,
+          token: claimedPool.token,
+          apiUrl: claimedPool.apiUrl,
+          reviewedAt: nowDb,
+        });
+        if (!request) throw failed();
+        return {
+          mode: 'pool',
+          requestId: request.id,
+          source: 'current',
+          readyForPairing: true,
+        };
+      }
+      poolExhausted = true;
+    } catch (poolErr) {
+      if (claimedPool?.poolId) {
+        await releasePoolInstanceClaim(claimedPool.poolId, merchantId).catch(() => undefined);
+      }
+      console.warn('[WhatsAppProvision] Pool claim failed (transient error, not marking pool empty), falling back to manual review:', {
+        merchantId,
+        error: poolErr instanceof Error ? poolErr.message : 'unknown_error',
+      });
+    }
+
+    if (poolExhausted) {
+      void notifySuperAdminPoolAlert({ remaining: 0, merchantId, reason: 'empty' }).catch(() => {});
+    }
+    const pendingReq = await dbMod.createWhatsAppRequest({
+      merchantId,
+      phoneNumber,
+      businessName,
+      status: 'pending',
+    });
+    if (!pendingReq) throw failed();
+    return {
+      mode: 'manual_pending',
+      requestId: pendingReq.id,
+      source: 'current',
+      readyForPairing: false,
+    };
+  } finally {
+    if (lockConn) {
+      if (locked) {
+        await lockConn.execute('SELECT RELEASE_LOCK(?)', [lockName]).catch(() => undefined);
+      }
+      lockConn.release();
+    }
+  }
+}
+
+/**
+ * Request an 8-character WhatsApp Phone Pairing Code (`getAuthorizationCode`) so a
+ * merchant can link WhatsApp from the same mobile phone without scanning a QR code.
+ */
+export async function requestWorkspacePairingCode(
+  merchantId: number,
+  target: RequestRef | { instanceId: number },
+  phoneNumber: string,
+): Promise<{ status: true; code: string; expiresInSeconds: number }> {
+  let digits: string;
+  try {
+    digits = canonicalWhatsAppPhoneDigits(phoneNumber);
+  } catch {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid WhatsApp phone number' });
+  }
+
+  // Anti-spam cross-tenant guard: reject numbers already owned by another merchant
+  const owner = await getActiveInstanceByPhoneNumber(digits);
+  if (owner && owner.merchantId !== merchantId) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'Phone number is already connected to another account' });
+  }
+
+  await enforceWorkspaceRateLimit(
+    {
+      namespace: 'whatsapp:pairing_merchant',
+      identity: String(merchantId),
+      maxRequests: 5,
+      windowMs: 60 * 60 * 1000,
+    },
+    'Too many pairing code requests for this store. Please try again later.',
+  );
+  await enforceWorkspaceRateLimit(
+    {
+      namespace: 'whatsapp:pairing_phone',
+      identity: digits,
+      maxRequests: 3,
+      windowMs: 60 * 60 * 1000,
+    },
+    'Too many pairing code requests for this phone number. Please try again later.',
+  );
+
+  let credentials: Credentials;
+  if ('instanceId' in target) {
+    const inst = await ownedInstance(merchantId, target.instanceId);
+    credentials = { instanceId: inst.instanceId, token: inst.token, apiUrl: inst.apiUrl };
+  } else {
+    const owned = await ownedRequest(merchantId, target);
+    if (owned.request.status !== 'approved') {
+      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Request is not approved for pairing' });
+    }
+    credentials = owned.credentials;
+  }
+
+  const state = await greenWorkspaceCall(credentials, 'getStateInstance');
+  if (state.stateInstance === 'authorized') {
+    throw new TRPCError({ code: 'CONFLICT', message: 'WhatsApp instance is already connected' });
+  }
+
+  const data = await greenWorkspaceCall(credentials, 'getAuthorizationCode', {
+    phoneNumber: Number(digits),
+  });
+  const code = typeof data.code === 'string' ? data.code.trim() : '';
+  if (data.status !== true || !code) {
+    throw failed();
+  }
+
+  return {
+    status: true,
+    code,
+    expiresInSeconds: 150,
+  };
 }

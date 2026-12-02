@@ -32,18 +32,19 @@ async function current(db:PoolConnection,merchant:number,conversation:number,ver
   if(!c||c.human_takeover!==1||c.handoff_version+1!==version||!/^\+?[0-9]{8,15}$/.test(c.customerPhone))return deny();
   const [last]=await db.execute<any[]>('SELECT MAX(id) AS id FROM messages WHERE conversationId=?',[conversation]);
   if(Number(last[0].id)!==anchor)return deny();
-  const [messages]=await db.execute<any[]>(`SELECT m.id FROM messages m JOIN byaan_crm_message_sources s ON s.message_id=m.id
-    LEFT JOIN customer_profiles p ON p.merchant_id=s.merchant_id AND p.customer_phone=?
-    WHERE m.conversationId=? AND s.merchant_id=? AND m.direction='incoming' AND m.sender_type='customer'
-    AND m.id>COALESCE(p.memory_forget_before_message_id,0) AND m.createdAt>TIMESTAMPADD(HOUR,-24,UTC_TIMESTAMP())
-    ORDER BY m.id DESC LIMIT 1`,[c.customerPhone,conversation,merchant]);
-  if(!messages.length)return deny();
-  const [stop]=await db.execute<any[]>('SELECT id FROM campaign_optouts WHERE merchant_id=? AND customer_phone=? LIMIT 1',[merchant,c.customerPhone.replace(/\D/g,'')]);
-  if(stop.length)return deny();
   const [accounts]=await db.execute<any[]>("SELECT * FROM whatsapp_instances WHERE merchant_id=? AND is_primary=1 AND status='active' FOR SHARE",[merchant]);
   if(accounts.length!==1)return deny();
   const a=accounts[0],provider=config(a);
   if(provider.provider==='mock'&&process.env.NODE_ENV!=='test')return deny();
+  const [messages]=await db.execute<any[]>(`SELECT m.id FROM messages m JOIN byaan_crm_message_sources s ON s.message_id=m.id
+    LEFT JOIN customer_profiles p ON p.merchant_id=s.merchant_id AND p.customer_phone=?
+    WHERE m.conversationId=? AND s.merchant_id=? AND m.direction='incoming' AND m.sender_type='customer'
+    AND m.id>COALESCE(p.memory_forget_before_message_id,0)
+    AND (? <> 'meta_cloud' OR m.createdAt>TIMESTAMPADD(HOUR,-24,UTC_TIMESTAMP()))
+    ORDER BY m.id DESC LIMIT 1`,[c.customerPhone,conversation,merchant,provider.provider]);
+  if(!messages.length)return deny();
+  const [stop]=await db.execute<any[]>('SELECT id FROM campaign_optouts WHERE merchant_id=? AND customer_phone=? LIMIT 1',[merchant,c.customerPhone.replace(/\D/g,'')]);
+  if(stop.length)return deny();
   return {phone:c.customerPhone,account:a,config:provider};
 }
 /** Durable queue only. The platform identity remains distinct from a Sari staff account. */

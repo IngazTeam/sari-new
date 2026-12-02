@@ -15,13 +15,13 @@ export const salesOrderFact=z.object({
   version:z.literal('sales-order-fact.v1'),merchantId:id,quotationId:id,conversationId:id,sourceMessageId:id,consentMessageId:id,
   customerKey:digest.nullable(),provider:z.enum(['local','zid']),accountKey:digest,orderReference:reference,orderKey:digest,
   localOrderId:id.nullable(),agreementDigest:digest,quotedAmountMinor:z.number().int().nonnegative().safe(),currency:z.literal('SAR'),
-  amountBasis:z.enum(['catalog_requires_billing_review','zid_reported_invoice']),observedAt:utc,
+  amountBasis:z.enum(['catalog_requires_billing_review','merchant_auto_checkout','zid_reported_invoice']),observedAt:utc,
   timeBasis:z.literal('local_verified_creation'),stage:z.literal('order_created'),paymentEvidence:z.literal('not_measured'),
   origin:z.enum(['local_agreement','zid_create_response','zid_get_reconciliation']),
 }).strict().superRefine((s,c)=>{
   const key=hash({version:'sales-order-identity.v1',merchantId:s.merchantId,provider:s.provider,accountKey:s.accountKey,orderReference:s.orderReference});
   if(s.orderKey!==key||s.sourceMessageId>=s.consentMessageId
-    ||s.provider==='local'&&(s.localOrderId===null||String(s.localOrderId)!==s.orderReference||s.origin!=='local_agreement'||s.amountBasis!=='catalog_requires_billing_review'
+    ||s.provider==='local'&&(s.localOrderId===null||String(s.localOrderId)!==s.orderReference||s.origin!=='local_agreement'||!['catalog_requires_billing_review','merchant_auto_checkout'].includes(s.amountBasis)
       ||s.accountKey!==salesOrderIdentity(s.merchantId,'local',String(s.merchantId),s.orderReference).accountKey)
     ||s.provider==='zid'&&(s.localOrderId!==null||s.origin==='local_agreement'||s.amountBasis!=='zid_reported_invoice')) c.addIssue({code:'custom',message:'Invalid order identity evidence'});
 });

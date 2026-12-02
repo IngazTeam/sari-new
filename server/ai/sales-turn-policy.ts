@@ -2,6 +2,63 @@ import { currentConversationUnderstanding, understandingPrompt } from './convers
 import { isSalesRefusal, isShortAffirmation, isPurchaseProcessQuestion, pendingDecisionFromQuestion } from './customer-decision';
 import type { CustomerIntent } from './session-context';
 import { buildSalesSectorGuidance, getSalesSectorPlaybook, type SalesSectorPlaybook } from '../../shared/sales-sector-playbooks';
+import { getPool } from '../db/connection';
+import { sanitizeForPrompt } from './sari-utils';
+
+export type ApprovedSalesStylePolicy = {
+  candidateId: number;
+  version: number;
+  guidance: string[];
+};
+
+/**
+ * Load merchant's latest review-passed AND evaluated `ai_learning_policy_candidates` style guidance.
+ * Reads the canonical `candidateProposal` schema (`dimension`, `insight`) sanitized via `sanitizeForPrompt`.
+ * Zero hallucination: returns `null` safely if DB is unavailable or no candidate has passed evaluation.
+ */
+export async function loadApprovedSalesStylePolicy(merchantId: number): Promise<ApprovedSalesStylePolicy | null> {
+  if (!Number.isSafeInteger(merchantId) || merchantId <= 0) return null;
+  try {
+    const pool = await getPool();
+    if (!pool) return null;
+    const [rows] = await pool.execute<any[]>(
+      `SELECT c.id, c.version, c.bundle
+       FROM ai_learning_policy_candidates c
+       JOIN ai_learning_policy_reviews r
+         ON r.id = c.review_id AND r.merchant_id = c.merchant_id
+       JOIN ai_learning_policy_evaluations e
+         ON e.candidate_id = c.id AND e.merchant_id = c.merchant_id
+       WHERE c.merchant_id = ?
+         AND r.outcome = 'passed'
+         AND r.passed_cases = 8
+         AND r.regressions = 0
+         AND e.outcome = 'passed'
+       ORDER BY c.version DESC, c.id DESC
+       LIMIT 1`,
+      [merchantId]
+    );
+    const row = (rows || [])[0];
+    if (!row) return null;
+    const bundle = typeof row.bundle === 'string' ? JSON.parse(row.bundle) : row.bundle;
+    if (!bundle || typeof bundle !== 'object') return null;
+    const proposal = (bundle as any).proposal;
+    const candidateRules: string[] = [];
+    if (typeof proposal?.insight === 'string' && proposal.insight.trim()) {
+      const dim = typeof proposal?.dimension === 'string' && proposal.dimension.trim()
+        ? `${sanitizeForPrompt(proposal.dimension.trim().slice(0, 60))}: `
+        : '';
+      candidateRules.push(`${dim}${sanitizeForPrompt(proposal.insight.trim().slice(0, 260))}`);
+    }
+    if (candidateRules.length === 0) return null;
+    return {
+      candidateId: Number(row.id),
+      version: Number(row.version),
+      guidance: candidateRules,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export type SalesTurnGoal = 'respect_decline' | 'resolve_existing_order' | 'explain_requested_information'
   | 'confirm_agreement' | 'understand_objection' | 'compare_suitable_options' | 'answer_then_qualify';

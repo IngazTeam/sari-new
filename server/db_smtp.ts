@@ -9,30 +9,37 @@ async function getDb() {
 import { smtpSettings, emailLogs } from "../drizzle/schema";
 import { eq, desc } from "drizzle-orm";
 import crypto from "node:crypto";
+import { decryptSecret, encryptSecret, isEncryptedSecret } from "./security/secrets";
 
-// Encryption key (should be in env in production)
-const ENCRYPTION_KEY = process.env.SMTP_ENCRYPTION_KEY || "sari-smtp-encryption-key-32ch";
-const ALGORITHM = "aes-256-cbc";
+const LEGACY_ALGORITHM = "aes-256-cbc";
+const LEGACY_FORMAT = /^[0-9a-f]{32}:[0-9a-f]+$/i;
 
-// Encrypt password
+// Encrypt password using canonical field encryption
 export function encryptPassword(password: string): string {
-  const iv = crypto.randomBytes(16);
-  const key = crypto.scryptSync(ENCRYPTION_KEY, "salt", 32);
-  const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
-  let encrypted = cipher.update(password, "utf8", "hex");
-  encrypted += cipher.final("hex");
-  return `${iv.toString("hex")}:${encrypted}`;
+  return encryptSecret(password);
 }
 
-// Decrypt password
+// Decrypt password (enc:v1: via FIELD_ENCRYPTION_KEY, with legacy AES-CBC fallback only when SMTP_ENCRYPTION_KEY is explicitly set)
 export function decryptPassword(encryptedPassword: string): string {
-  const [ivHex, encrypted] = encryptedPassword.split(":");
-  const iv = Buffer.from(ivHex, "hex");
-  const key = crypto.scryptSync(ENCRYPTION_KEY, "salt", 32);
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
-  let decrypted = decipher.update(encrypted, "hex", "utf8");
-  decrypted += decipher.final("utf8");
-  return decrypted;
+  if (isEncryptedSecret(encryptedPassword)) {
+    return decryptSecret(encryptedPassword);
+  }
+
+  if (LEGACY_FORMAT.test(encryptedPassword)) {
+    const legacyKey = process.env.SMTP_ENCRYPTION_KEY?.trim();
+    if (!legacyKey) {
+      throw new Error("SMTP_ENCRYPTION_KEY is required to decrypt legacy SMTP password");
+    }
+    const [ivHex, encrypted] = encryptedPassword.split(":");
+    const iv = Buffer.from(ivHex, "hex");
+    const key = crypto.scryptSync(legacyKey, "salt", 32);
+    const decipher = crypto.createDecipheriv(LEGACY_ALGORITHM, key, iv);
+    let decrypted = decipher.update(encrypted, "hex", "utf8");
+    decrypted += decipher.final("utf8");
+    return decrypted;
+  }
+
+  return decryptSecret(encryptedPassword);
 }
 
 // Get SMTP settings

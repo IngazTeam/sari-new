@@ -29,6 +29,8 @@ it('uses all registered slots, retaining real counts without a subscription or k
   mocks.getMerchantCurrentSubscription.mockResolvedValue(null);
   expect(await workspaceUsage(10)).toMatchObject({total:2,current:1,max:0,remaining:0,known:true});
   mocks.getMerchantCurrentSubscription.mockResolvedValue({planId:null,status:'trial'});
+  expect(await workspaceUsage(10)).toMatchObject({total:2,max:1,remaining:0,percentage:100,known:true,planName:'trial'});
+  mocks.getMerchantCurrentSubscription.mockResolvedValue({planId:null,status:'active'});
   expect(await workspaceUsage(10)).toMatchObject({total:2,max:null,known:false});
 });
 it.each(['http://api.green-api.com','https://127.0.0.1','https://api.green-api.com.evil.test','https://user:pass@api.green-api.com','https://api.green-api.com:8443','https://api.green-api.com/path','https://api.green-api.com/?token=private'])('rejects unsafe provider origin %s before fetch', async apiUrl => {

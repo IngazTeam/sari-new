@@ -60,7 +60,8 @@ async function graph(connection:PoolConnection,merchantId:number,orderId:number)
   if(redemption.release_policy_version!==1)blocker='legacy';
   else if(order.status!=='cancelled'||order.payment_status!=='unpaid'||order.sallaOrderId||order.checkout_review_required!==0)blocker='order';
   else if(order.checkout_discount_released!==0 || order.currency!=='SAR' || order.discountCode!==redemption.discount_code
-    ||order.checkout_subtotal_minor!==redemption.subtotal_minor||order.checkout_discount_minor!==redemption.discount_minor||order.totalAmount!==redemption.total_minor
+    ||order.checkout_subtotal_minor!==redemption.subtotal_minor||order.checkout_discount_minor!==redemption.discount_minor
+    ||(order.totalAmount!==redemption.total_minor && !(order.checkout_subtotal_minor - order.checkout_discount_minor === redemption.total_minor && order.totalAmount >= redemption.total_minor))
     ||!validCheckoutDiscountDisplay({code:redemption.discount_code,subtotalMinor:redemption.subtotal_minor,discountMinor:redemption.discount_minor},redemption.total_minor))blocker='identity';
   else if(links.some(link=>link.merchant_id!==merchantId||link.booking_id!=null||link.amount!==order.totalAmount||link.currency!=='SAR'||link.is_fixed_amount!==1
     ||[link.usage_count,link.successful_payments,link.total_collected].some(n=>!Number.isSafeInteger(n)||n!==0))

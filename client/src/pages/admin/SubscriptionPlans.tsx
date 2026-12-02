@@ -32,6 +32,9 @@ export default function SubscriptionPlans() {
     yearlyPrice: '',
     maxCustomers: '',
     maxWhatsAppNumbers: '1',
+    conversationLimit: '1000',
+    messageLimit: '-1',
+    voiceMessageLimit: '100',
     featuresList: [''] as string[],
     isActive: 1,
   });
@@ -55,14 +58,51 @@ export default function SubscriptionPlans() {
     return filtered.length > 0 ? JSON.stringify(filtered) : undefined;
   };
 
+  const parseRequiredInt = (raw: string, min: number): number | null => {
+    const trimmed = raw.trim();
+    if (!/^-?\d+$/.test(trimmed)) return null;
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(parsed) || parsed < min) return null;
+    return parsed;
+  };
+
+  const isValidPrice = (raw: string) => /^\d+(\.\d{1,2})?$/.test(raw.trim());
+
+  const formatLimit = (value: number) =>
+    value === -1 ? t('adminSubscriptionPlansPage.unlimited') : String(value);
+
   const handleCreate = async () => {
+    const maxCustomers = parseRequiredInt(formData.maxCustomers, 0);
+    const maxWhatsAppNumbers = parseRequiredInt(formData.maxWhatsAppNumbers, 0);
+    const conversationLimit = parseRequiredInt(formData.conversationLimit, -1);
+    const messageLimit = parseRequiredInt(formData.messageLimit, -1);
+    const voiceMessageLimit = parseRequiredInt(formData.voiceMessageLimit, -1);
+    if (
+      !formData.name.trim() ||
+      !formData.nameEn.trim() ||
+      !isValidPrice(formData.monthlyPrice) ||
+      !isValidPrice(formData.yearlyPrice) ||
+      maxCustomers === null ||
+      maxWhatsAppNumbers === null ||
+      conversationLimit === null ||
+      messageLimit === null ||
+      voiceMessageLimit === null
+    ) {
+      toast.error(t('adminSubscriptionPlansPage.text32'));
+      return;
+    }
     try {
       const { featuresList, ...rest } = formData;
       await createPlan.mutateAsync({
         ...rest,
+        monthlyPrice: formData.monthlyPrice.trim(),
+        yearlyPrice: formData.yearlyPrice.trim(),
         features: serializeFeatures(),
-        maxCustomers: parseInt(formData.maxCustomers),
-        maxWhatsAppNumbers: parseInt(formData.maxWhatsAppNumbers),
+        maxCustomers,
+        maxWhatsAppNumbers,
+        conversationLimit,
+        messageLimit,
+        voiceMessageLimit,
       });
       toast.success(t('adminSubscriptionPlansPage.text31'));
       setIsCreateDialogOpen(false);
@@ -75,14 +115,36 @@ export default function SubscriptionPlans() {
 
   const handleUpdate = async () => {
     if (!selectedPlan) return;
+    const maxCustomers = formData.maxCustomers.trim() !== '' ? parseRequiredInt(formData.maxCustomers, 0) : undefined;
+    const maxWhatsAppNumbers = formData.maxWhatsAppNumbers.trim() !== '' ? parseRequiredInt(formData.maxWhatsAppNumbers, 0) : undefined;
+    const conversationLimit = formData.conversationLimit.trim() !== '' ? parseRequiredInt(formData.conversationLimit, -1) : undefined;
+    const messageLimit = formData.messageLimit.trim() !== '' ? parseRequiredInt(formData.messageLimit, -1) : undefined;
+    const voiceMessageLimit = formData.voiceMessageLimit.trim() !== '' ? parseRequiredInt(formData.voiceMessageLimit, -1) : undefined;
+    if (
+      (formData.monthlyPrice.trim() !== '' && !isValidPrice(formData.monthlyPrice)) ||
+      (formData.yearlyPrice.trim() !== '' && !isValidPrice(formData.yearlyPrice)) ||
+      maxCustomers === null ||
+      maxWhatsAppNumbers === null ||
+      conversationLimit === null ||
+      messageLimit === null ||
+      voiceMessageLimit === null
+    ) {
+      toast.error(t('adminSubscriptionPlansPage.text34'));
+      return;
+    }
     try {
       const { featuresList, ...rest } = formData;
       await updatePlan.mutateAsync({
         id: selectedPlan.id,
         ...rest,
+        monthlyPrice: formData.monthlyPrice.trim() || undefined,
+        yearlyPrice: formData.yearlyPrice.trim() || undefined,
         features: serializeFeatures(),
-        maxCustomers: formData.maxCustomers ? parseInt(formData.maxCustomers) : undefined,
-        maxWhatsAppNumbers: formData.maxWhatsAppNumbers ? parseInt(formData.maxWhatsAppNumbers) : undefined,
+        maxCustomers,
+        maxWhatsAppNumbers,
+        conversationLimit,
+        messageLimit,
+        voiceMessageLimit,
       });
       toast.success(t('adminSubscriptionPlansPage.text33'));
       setIsEditDialogOpen(false);
@@ -107,7 +169,7 @@ export default function SubscriptionPlans() {
   const handleToggleStatus = async (id: number, isActive: number) => {
     try {
       await toggleStatus.mutateAsync({ id, isActive: isActive ? 0 : 1 });
-      toast.success(isActive ? 'تم تعطيل الباقة' : 'تم تفعيل الباقة');
+      toast.success(t('adminSubscriptionPlansPage.text33'));
       refetch();
     } catch (error) {
       toast.error(t('adminSubscriptionPlansPage.text38'));
@@ -124,6 +186,9 @@ export default function SubscriptionPlans() {
       yearlyPrice: '',
       maxCustomers: '',
       maxWhatsAppNumbers: '1',
+      conversationLimit: '1000',
+      messageLimit: '-1',
+      voiceMessageLimit: '100',
       featuresList: [''],
       isActive: 1,
     });
@@ -150,6 +215,9 @@ export default function SubscriptionPlans() {
       yearlyPrice: plan.yearlyPrice,
       maxCustomers: plan.maxCustomers.toString(),
       maxWhatsAppNumbers: plan.maxWhatsAppNumbers.toString(),
+      conversationLimit: String(plan.conversationLimit ?? 1000),
+      messageLimit: String(plan.messageLimit ?? -1),
+      voiceMessageLimit: String(plan.voiceMessageLimit ?? 100),
       featuresList: parseFeatures(plan.features),
       isActive: plan.isActive,
     });
@@ -175,7 +243,7 @@ export default function SubscriptionPlans() {
           <h1 className="text-3xl font-bold">{t('adminSubscriptionPlansPage.text0')}</h1>
           <p className="text-muted-foreground mt-1">{t('adminSubscriptionPlansPage.text1')}</p>
         </div>
-        <Button onClick={() => setIsCreateDialogOpen(true)}>
+        <Button onClick={() => { resetForm(); setIsCreateDialogOpen(true); }}>
           <Plus className="ml-2 h-4 w-4" />{t('subscriptionPlans.auto_0')}</Button>
       </div>
 
@@ -211,6 +279,20 @@ export default function SubscriptionPlans() {
                 <div>
                   <p className="text-sm text-muted-foreground">{t('adminSubscriptionPlansPage.text6')}</p>
                   <p className="font-semibold">{t('adminSubscriptionPlansPage.text7', { var0: plan.maxWhatsAppNumbers })}</p>
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t text-sm">
+                  <div>
+                    <p className="text-xs text-muted-foreground">{t('adminSubscriptionPlansPage.conversationLimitCard')}</p>
+                    <p className="font-semibold">{formatLimit(plan.conversationLimit)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">{t('adminSubscriptionPlansPage.messageLimitCard')}</p>
+                    <p className="font-semibold">{formatLimit(plan.messageLimit)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">{t('adminSubscriptionPlansPage.voiceMessageLimitCard')}</p>
+                    <p className="font-semibold">{formatLimit(plan.voiceMessageLimit)}</p>
+                  </div>
                 </div>
                 {plan.description && (
                   <div>
@@ -319,6 +401,38 @@ export default function SubscriptionPlans() {
                   type="number"
                   value={formData.maxWhatsAppNumbers}
                   onChange={(e) => setFormData({ ...formData, maxWhatsAppNumbers: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="conversationLimit">{t('adminSubscriptionPlansPage.conversationLimitLabel')}</Label>
+                <Input
+                  id="conversationLimit"
+                  type="number"
+                  min={-1}
+                  value={formData.conversationLimit}
+                  onChange={(e) => setFormData({ ...formData, conversationLimit: e.target.value })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="messageLimit">{t('adminSubscriptionPlansPage.messageLimitLabel')}</Label>
+                <Input
+                  id="messageLimit"
+                  type="number"
+                  min={-1}
+                  value={formData.messageLimit}
+                  onChange={(e) => setFormData({ ...formData, messageLimit: e.target.value })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="voiceMessageLimit">{t('adminSubscriptionPlansPage.voiceMessageLimitLabel')}</Label>
+                <Input
+                  id="voiceMessageLimit"
+                  type="number"
+                  min={-1}
+                  value={formData.voiceMessageLimit}
+                  onChange={(e) => setFormData({ ...formData, voiceMessageLimit: e.target.value })}
                 />
               </div>
             </div>
@@ -442,6 +556,38 @@ export default function SubscriptionPlans() {
                   type="number"
                   value={formData.maxWhatsAppNumbers}
                   onChange={(e) => setFormData({ ...formData, maxWhatsAppNumbers: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-4">
+              <div className="space-y-2">
+                <Label htmlFor="edit-conversationLimit">{t('adminSubscriptionPlansPage.conversationLimitLabel')}</Label>
+                <Input
+                  id="edit-conversationLimit"
+                  type="number"
+                  min={-1}
+                  value={formData.conversationLimit}
+                  onChange={(e) => setFormData({ ...formData, conversationLimit: e.target.value })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="edit-messageLimit">{t('adminSubscriptionPlansPage.messageLimitLabel')}</Label>
+                <Input
+                  id="edit-messageLimit"
+                  type="number"
+                  min={-1}
+                  value={formData.messageLimit}
+                  onChange={(e) => setFormData({ ...formData, messageLimit: e.target.value })}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="edit-voiceMessageLimit">{t('adminSubscriptionPlansPage.voiceMessageLimitLabel')}</Label>
+                <Input
+                  id="edit-voiceMessageLimit"
+                  type="number"
+                  min={-1}
+                  value={formData.voiceMessageLimit}
+                  onChange={(e) => setFormData({ ...formData, voiceMessageLimit: e.target.value })}
                 />
               </div>
             </div>

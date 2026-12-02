@@ -90,6 +90,22 @@ export function asksAboutDiscount(message: string): boolean {
   return /(?:خصم|خصومات|كوبون|كود تخفيض|تخفيض|discount|coupon|promo code)/i.test(text);
 }
 
+/** Allows explicit discount requests OR Round-3 price-objection proof (when merchant policy permits). */
+export function hasDiscountQualificationProof(
+  message: string,
+  context?: { objection?: string | null; objectionRound?: number },
+): boolean {
+  const text = message.normalize('NFKC');
+  if (
+    /بدون\s*(?:خصم|كوبون)|(?:لا أريد|لا اريد|ما أبي|ما ابي|مش عايز)\s*(?:خصم|كوبون)|(?:no|without)\s+(?:discount|coupon)/i.test(
+      text,
+    )
+  )
+    return false;
+  if (asksAboutDiscount(text)) return true;
+  return context?.objection === 'price' && (context?.objectionRound ?? 0) >= 3;
+}
+
 export function salesDiscountMessage(offer: SalesDiscountEvidence): string {
   const amount = offer.type === 'percentage' ? `${offer.value}%` : `${offer.value} ر.س`;
   const minimum = offer.minOrderAmount > 0 ? `\nالحد الأدنى للطلب: ${offer.minOrderAmount} ر.س` : '';

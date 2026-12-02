@@ -15,7 +15,7 @@ export async function reviewSalesResponse(input: {
   try {
     const critique = await critiqueResponse({ ...input, response });
     let corrected = false;
-    if (critique.assessed !== false && !critique.passed && critique.score < 3) {
+    if (critique.assessed !== false && !critique.passed && critique.score < 5) {
       const candidate = await fixResponse({ merchantId: input.merchantId, originalResponse: response, critique, customerMessage: input.customerMessage,
         conversationHistory: input.conversationHistory, productNames: input.productNames });
       if (candidate.trim() && candidate !== response && !input.rejectCorrection?.(candidate, response)) { response = candidate; corrected = true; }

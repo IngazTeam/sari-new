@@ -22,6 +22,7 @@ import {
   sheetInventorySelection,
   sheetInventoryPreview,
 } from "../shared/product-sheet-inventory";
+import { decryptSecret } from "./security/secrets";
 export class ProductSheetDisconnected extends Error {}
 async function connectionOn(
   c: PoolConnection,
@@ -70,7 +71,15 @@ async function connectionOn(
     `SELECT id,clientId,clientSecret,is_enabled FROM google_oauth_settings ORDER BY id LIMIT 2${lock ? " FOR SHARE" : ""}`
   );
   if (settings.length > 1) throw new ProductEditorConflict();
-  const config = settings[0];
+  const rawConfig = settings[0];
+  const config = rawConfig
+    ? {
+        ...rawConfig,
+        clientSecret: rawConfig.clientSecret
+          ? decryptSecret(rawConfig.clientSecret)
+          : rawConfig.clientSecret,
+      }
+    : undefined;
   if (
     !config ||
     Number(config.is_enabled) !== 1 ||
@@ -92,7 +101,11 @@ async function connectionOn(
     throw new ProductSheetDisconnected();
   let credentials: ProductSheetAuth["credentials"];
   try {
-    credentials = JSON.parse(integration.credentials);
+    credentials = JSON.parse(
+      integration.credentials
+        ? decryptSecret(integration.credentials)
+        : integration.credentials
+    );
   } catch {
     throw new ProductSheetDisconnected();
   }

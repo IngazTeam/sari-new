@@ -19,9 +19,6 @@ export async function canDispatchSalesFollowup(pool: Pool, input: {
   const guard = input.followUpGuard, phone = normalizeCampaignPhone(input.to);
   if (!guard || !Number.isSafeInteger(guard.id) || guard.id <= 0 || !/^claim_[\w]+$/.test(guard.token)
     || input.idempotencyKey !== `sales_followup:${input.merchantId}:${guard.id}` || !phone) return false;
-  if(!await authorizeCrmFollowup(input.merchantId,guard.id)){await settleCrmFollowup(input.merchantId,guard.id);return false;}
-  let admitted=false;
-  try {
   const forms = followupPhoneForms(input.to);
   const placeholders = forms.map(() => '?').join(',');
   const eligibilitySql = `SELECT f.* FROM sales_followups f
@@ -41,6 +38,9 @@ export async function canDispatchSalesFollowup(pool: Pool, input: {
   const parameters = [guard.id, input.merchantId, input.to, guard.token, ...forms, ...forms];
   const [rows] = await pool.execute<RowDataPacket[]>(eligibilitySql, parameters);
   if (rows.length !== 1) return false;
+  let admitted=false;
+  try {
+  if(!await authorizeCrmFollowup(input.merchantId,guard.id)) return false;
   const connection = await pool.getConnection();
   try {
     await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'); await connection.beginTransaction();

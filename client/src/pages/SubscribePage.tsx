@@ -25,7 +25,10 @@ export default function SubscribePage() {
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(
     params?.planId ? parseInt(params.planId) : null
   );
-  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly');
+  const initialCycle = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('billingCycle') === 'yearly'
+    ? 'yearly'
+    : 'monthly';
+  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>(initialCycle);
   const [isNewUser, setIsNewUser] = useState(true);
 
   // Form states
@@ -54,11 +57,18 @@ export default function SubscribePage() {
   // Get selected plan details
   const selectedPlan = plans?.find(p => p.id === selectedPlanId);
 
-  // Calculate price
+  // Calculate price safely without NaN when yearlyPrice is missing/zero
+  const monthlyPriceNum = selectedPlan ? parseFloat(String(selectedPlan.monthlyPrice ?? '')) : NaN;
+  const yearlyPriceNum = selectedPlan ? parseFloat(String(selectedPlan.yearlyPrice ?? '')) : NaN;
+  const hasValidYearlyPrice = Number.isFinite(yearlyPriceNum) && yearlyPriceNum > 0;
+  const effectiveBillingCycle = billingCycle === 'yearly' && hasValidYearlyPrice ? 'yearly' : 'monthly';
+  const yearlySavingsPct = Number.isFinite(monthlyPriceNum) && monthlyPriceNum > 0 && hasValidYearlyPrice
+    ? Math.round((1 - yearlyPriceNum / (monthlyPriceNum * 12)) * 100)
+    : 0;
   const price = selectedPlan
-    ? billingCycle === 'monthly'
-      ? parseFloat(selectedPlan.monthlyPrice)
-      : parseFloat(selectedPlan.yearlyPrice)
+    ? effectiveBillingCycle === 'monthly'
+      ? (Number.isFinite(monthlyPriceNum) ? monthlyPriceNum : 0)
+      : yearlyPriceNum
     : 0;
 
   // Auto-advance to auth step if plan is pre-selected
@@ -159,8 +169,8 @@ export default function SubscribePage() {
       // Step 2: Create subscription with payment
       const subscriptionResult = await createSubscriptionMutation.mutateAsync({
         planId: selectedPlanId,
-        billingCycle,
-        checkoutAttemptId: checkoutAttemptFor(`subscription:${selectedPlanId}:${billingCycle}`),
+        billingCycle: effectiveBillingCycle,
+        checkoutAttemptId: checkoutAttemptFor(`subscription:${selectedPlanId}:${effectiveBillingCycle}`),
       });
 
       // Step 3: Redirect to Tap Payment
@@ -432,20 +442,24 @@ export default function SubscribePage() {
                 {/* Billing Cycle */}
                 <div className="space-y-2">
                   <Label>{t('subscribePagePage.text11')}</Label>
-                  <RadioGroup value={billingCycle} onValueChange={(v) => setBillingCycle(v as 'monthly' | 'yearly')}>
+                  <RadioGroup value={effectiveBillingCycle} onValueChange={(v) => setBillingCycle(v as 'monthly' | 'yearly')}>
                     <div className="flex items-center space-x-2 space-x-reverse">
                       <RadioGroupItem value="monthly" id="monthly" />
                       <Label htmlFor="monthly" className="cursor-pointer">
                         شهري - {selectedPlan.monthlyPrice} {selectedPlan.currency}
                       </Label>
                     </div>
-                    <div className="flex items-center space-x-2 space-x-reverse">
-                      <RadioGroupItem value="yearly" id="yearly" />
-                      <Label htmlFor="yearly" className="cursor-pointer">
-                        سنوي - {selectedPlan.yearlyPrice} {selectedPlan.currency}
-                        <span className="mr-2 text-green-600 text-sm">(وفر {Math.round((1 - parseFloat(selectedPlan.yearlyPrice) / (parseFloat(selectedPlan.monthlyPrice) * 12)) * 100)}%)</span>
-                      </Label>
-                    </div>
+                    {hasValidYearlyPrice && (
+                      <div className="flex items-center space-x-2 space-x-reverse">
+                        <RadioGroupItem value="yearly" id="yearly" />
+                        <Label htmlFor="yearly" className="cursor-pointer">
+                          سنوي - {selectedPlan.yearlyPrice} {selectedPlan.currency}
+                          {yearlySavingsPct > 0 && (
+                            <span className="mr-2 text-green-600 text-sm">(وفر {yearlySavingsPct}%)</span>
+                          )}
+                        </Label>
+                      </div>
+                    )}
                   </RadioGroup>
                 </div>
 

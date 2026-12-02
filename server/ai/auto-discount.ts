@@ -1,4 +1,4 @@
-import { asksAboutDiscount, selectSalesDiscounts } from './sales-offer-evidence';
+import { asksAboutDiscount, hasDiscountQualificationProof, selectSalesDiscounts } from './sales-offer-evidence';
 import { normalizeCampaignPhone } from '../automation/campaign-guard';
 import { isSalesRefusal } from './customer-decision';
 import { discountPolicyFromSettings, lockedDiscountSettings } from './discount-policy';
@@ -109,6 +109,19 @@ function generateCodeName(customerName: string | undefined, percent: number): st
 // Core: Generate Auto-Discount
 // ═══════════════════════════════════════════════════════════════
 
+export function isRound3PriceConcessionEligible(input: {
+  message: string;
+  objection?: string | null;
+  objectionRound?: number;
+  autoDiscountEnabled?: boolean;
+}): boolean {
+  if (!input.autoDiscountEnabled || isSalesRefusal(input.message)) return false;
+  return hasDiscountQualificationProof(input.message, {
+    objection: input.objection,
+    objectionRound: input.objectionRound,
+  });
+}
+
 /**
  * Generate a personalized, single-use discount code for a customer.
  * Returns null if:
@@ -123,14 +136,29 @@ export async function generateAutoDiscount(params: {
   customerMessage: string;
   conversationId?: number;
   incomingMessageId?: number;
+  objection?: string | null;
+  objectionRound?: number;
 }): Promise<AutoDiscountResult | null> {
   try {
-    if (!asksAboutDiscount(params.customerMessage) || isSalesRefusal(params.customerMessage)) return null;
+    if (
+      !hasDiscountQualificationProof(params.customerMessage, {
+        objection: params.objection,
+        objectionRound: params.objectionRound,
+      }) ||
+      isSalesRefusal(params.customerMessage)
+    )
+      return null;
     if (!/^[+\d][\d ()-]*(?:@c\.us)?$/.test(params.customerPhone)) return null;
     const customerPhone = normalizeCampaignPhone(params.customerPhone);
     if (!customerPhone || !Number.isSafeInteger(params.conversationId) || !Number.isSafeInteger(params.incomingMessageId)) return null;
-    const identity = { merchantId: params.merchantId, customerPhone,
-      conversationId: params.conversationId!, incomingMessageId: params.incomingMessageId! };
+    const identity = {
+      merchantId: params.merchantId,
+      customerPhone,
+      conversationId: params.conversationId!,
+      incomingMessageId: params.incomingMessageId!,
+      ...(params.objection ? { objection: params.objection } : {}),
+      ...(params.objectionRound !== undefined ? { objectionRound: params.objectionRound } : {}),
+    };
     return await withSalesOfferAuthority(identity, async ({ connection, phone, source, now, issueLimited }) => {
       if (issueLimited || await hasSalesOfferAttempt(connection, identity, 'issue')) return null; // 24h cooldown, across workers
       const settings = await lockedDiscountSettings(connection, params.merchantId);

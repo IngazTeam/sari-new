@@ -71,6 +71,7 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         SARI_DB_POOL_SIZE: '10',
+        SARI_INBOUND_CONCURRENCY: process.env.SARI_INBOUND_CONCURRENCY || '4',
         SARI_ENV_FILE: process.env.SARI_ENV_FILE || path.join(__dirname, '.env'),
       },
       error_file: './logs/inbound-err.log',

@@ -2,6 +2,7 @@ import axios from 'axios';
 import crypto from 'node:crypto';
 import { inboundEffectKey, currentInboundExecution } from './messaging/inbound-context';
 import { deriveGreenWebhookToken } from './channels/whatsapp/green-webhook-token';
+import { buildGreenApiWebhookSettings, resolveGreenApiBaseUrl } from './whatsapp/green-api-safety';
 
 /**
  * SSRF Guard — validates that a URL points to a legitimate Green API domain.
@@ -59,7 +60,7 @@ async function sendTrackedStoredWhatsApp(
   });
   return result.accepted && result.providerMessageId
     ? { success: true, messageId: result.providerMessageId }
-    : { success: false, error: result.errorCode || 'Meta rejected message' };
+    : { success: false, error: result.errorCode || 'WhatsApp provider rejected message' };
 }
 
 /**
@@ -122,27 +123,28 @@ function getGreenAPIConfig(): GreenAPIConfig {
   return { instanceId, token };
 }
 
-function getBaseURL(instanceId: string, token: string): string {
-  return `https://api.green-api.com/waInstance${instanceId}/${token}`;
+/** @deprecated Use canonical sendMerchantWhatsApp() instead of env-based legacy helpers. */
+function getBaseURL(instanceId: string, method: string, token: string): string {
+  return `https://api.green-api.com/waInstance${encodeURIComponent(instanceId)}/${method}/${encodeURIComponent(token)}`;
 }
 
 /**
+ * @deprecated Use tenant-scoped WhatsApp workspace flows instead.
  * Get QR Code for WhatsApp connection
  * Returns base64 encoded QR code image
  */
 export async function getQRCode(): Promise<{ qrCode: string; message: string }> {
   try {
     const { instanceId, token } = getGreenAPIConfig();
-    const baseURL = getBaseURL(instanceId, token);
 
     // First, logout to get a new QR code
-    await axios.get(`${baseURL}/logout`);
+    await axios.get(getBaseURL(instanceId, 'logout', token));
 
     // Wait a bit for logout to complete
     await new Promise(resolve => setTimeout(resolve, 2000));
 
     // Get QR code
-    const response = await axios.get(`${baseURL}/qr`);
+    const response = await axios.get(getBaseURL(instanceId, 'qr', token));
 
     if (response.data && response.data.type === 'qrCode') {
       return {
@@ -159,6 +161,7 @@ export async function getQRCode(): Promise<{ qrCode: string; message: string }> 
 }
 
 /**
+ * @deprecated Use tenant-scoped WhatsApp workspace flows instead.
  * Get connection status
  * Returns the current WhatsApp connection status
  */
@@ -169,9 +172,8 @@ export async function getConnectionStatus(): Promise<{
 }> {
   try {
     const { instanceId, token } = getGreenAPIConfig();
-    const baseURL = getBaseURL(instanceId, token);
 
-    const response = await axios.get(`${baseURL}/getStateInstance`);
+    const response = await axios.get(getBaseURL(instanceId, 'getStateInstance', token));
 
     const isConnected = response.data.stateInstance === 'authorized';
     
@@ -190,6 +192,7 @@ export async function getConnectionStatus(): Promise<{
 }
 
 /**
+ * @deprecated Use sendMerchantWhatsApp() instead.
  * Send text message
  */
 export async function sendTextMessage(
@@ -198,12 +201,11 @@ export async function sendTextMessage(
 ): Promise<{ success: boolean; messageId?: string; error?: string }> {
   try {
     const { instanceId, token } = getGreenAPIConfig();
-    const baseURL = getBaseURL(instanceId, token);
 
     // Format phone number (remove + and spaces)
     const formattedPhone = phoneNumber.replace(/[^0-9]/g, '');
 
-    const response = await axios.post(`${baseURL}/sendMessage`, {
+    const response = await axios.post(getBaseURL(instanceId, 'sendMessage', token), {
       chatId: `${formattedPhone}@c.us`,
       message,
     });
@@ -229,6 +231,7 @@ export async function sendTextMessage(
 }
 
 /**
+ * @deprecated Use sendMerchantWhatsApp() instead.
  * Send image with caption
  */
 export async function sendImageMessage(
@@ -238,12 +241,11 @@ export async function sendImageMessage(
 ): Promise<{ success: boolean; messageId?: string; error?: string }> {
   try {
     const { instanceId, token } = getGreenAPIConfig();
-    const baseURL = getBaseURL(instanceId, token);
 
     // Format phone number
     const formattedPhone = phoneNumber.replace(/[^0-9]/g, '');
 
-    const response = await axios.post(`${baseURL}/sendFileByUrl`, {
+    const response = await axios.post(getBaseURL(instanceId, 'sendFileByUrl', token), {
       chatId: `${formattedPhone}@c.us`,
       urlFile: imageUrl,
       fileName: 'image.jpg',
@@ -271,6 +273,7 @@ export async function sendImageMessage(
 }
 
 /**
+ * @deprecated Use sendMerchantWhatsApp() instead.
  * Send audio file
  */
 export async function sendAudioMessage(
@@ -279,12 +282,11 @@ export async function sendAudioMessage(
 ): Promise<{ success: boolean; messageId?: string; error?: string }> {
   try {
     const { instanceId, token } = getGreenAPIConfig();
-    const baseURL = getBaseURL(instanceId, token);
 
     // Format phone number
     const formattedPhone = phoneNumber.replace(/[^0-9]/g, '');
 
-    const response = await axios.post(`${baseURL}/sendFileByUrl`, {
+    const response = await axios.post(getBaseURL(instanceId, 'sendFileByUrl', token), {
       chatId: `${formattedPhone}@c.us`,
       urlFile: audioUrl,
       fileName: 'audio.ogg',
@@ -311,14 +313,14 @@ export async function sendAudioMessage(
 }
 
 /**
+ * @deprecated Use tenant-scoped setWebhookUrl() instead.
  * Set webhook URL for receiving messages
  */
 export async function setWebhook(webhookUrl: string): Promise<{ success: boolean; error?: string }> {
   try {
     const { instanceId, token } = getGreenAPIConfig();
-    const baseURL = getBaseURL(instanceId, token);
 
-    await axios.post(`${baseURL}/setSettings`, {
+    await axios.post(getBaseURL(instanceId, 'setSettings', token), {
       webhookUrl,
       webhookUrlToken: '',
       outgoingWebhook: 'yes',
@@ -429,6 +431,7 @@ export function parseWebhookMessage(webhookData: any): IncomingMessage | null {
 }
 
 /**
+ * @deprecated Use sendTypingWithCredentials() instead.
  * Add typing indicator (simulate human behavior)
  * Uses Green API v5.44+ SendTyping endpoint (replaces deprecated sendChatStateTyping)
  */
@@ -438,14 +441,13 @@ export async function sendTypingIndicator(
 ): Promise<void> {
   try {
     const { instanceId, token } = getGreenAPIConfig();
-    const baseURL = getBaseURL(instanceId, token);
 
     const formattedPhone = phoneNumber.replace(/[^0-9]/g, '');
     const typingTimeMs = Math.min(durationSeconds * 1000, 20000); // max 20s per API docs
 
     // Green API v5.44+: SendTyping with typingTime (1000-20000ms)
     // Auto-expires after typingTime — no need to call stop
-    await axios.post(`${baseURL}/sendTyping`, {
+    await axios.post(getBaseURL(instanceId, 'sendTyping', token), {
       chatId: `${formattedPhone}@c.us`,
       typingTime: typingTimeMs,
     });
@@ -454,38 +456,50 @@ export async function sendTypingIndicator(
   }
 }
 
+function formatGreenChatId(phoneNumber: string): string {
+  if (phoneNumber.includes('@')) {
+    return phoneNumber;
+  }
+  if (phoneNumber.startsWith('group_')) {
+    return phoneNumber.replace('group_', '') + '@g.us';
+  }
+  return `${phoneNumber.replace(/[^0-9]/g, '')}@c.us`;
+}
+
 /**
- * Send typing indicator with merchant-specific credentials.
- * Fire-and-forget — does NOT wait for duration. Just starts typing.
+ * Send typing or recording indicator with merchant-specific credentials.
+ * Fire-and-forget — does NOT wait for duration. Just starts typing/recording.
  * Uses Green API v5.44+ SendTyping endpoint (replaces deprecated sendChatStateTyping).
- * The typing state auto-expires after typingTime or when the next message is sent.
+ * The state auto-expires after typingTime or when the next message is sent.
  */
 export async function sendTypingWithCredentials(
   instanceId: string,
   apiToken: string,
   apiUrl: string,
-  phoneNumber: string
+  phoneNumber: string,
+  options?: { typingTime?: number; typingType?: 'text' | 'recording' }
 ): Promise<void> {
   try {
     const greenApiUrl = assertGreenApiUrl(apiUrl);
-    const baseURL = `${greenApiUrl}/waInstance${instanceId}`;
+    const baseURL = `${greenApiUrl}/waInstance${encodeURIComponent(instanceId)}`;
     // BUG-G1 FIX: Support group chatIds (e.g. "120363XXX@g.us")
-    let chatId: string;
-    if (phoneNumber.includes('@')) {
-      chatId = phoneNumber;
-    } else if (phoneNumber.startsWith('group_')) {
-      chatId = phoneNumber.replace('group_', '') + '@g.us';
-    } else {
-      chatId = `${phoneNumber.replace(/[^0-9]/g, '')}@c.us`;
-    }
-    const endpoint = `${baseURL}/sendTyping/${apiToken}`;
+    const chatId = formatGreenChatId(phoneNumber);
+    const endpoint = `${baseURL}/sendTyping/${encodeURIComponent(apiToken)}`;
 
-    console.log(`[WhatsApp] ✏️ Sending typing indicator to ***${chatId.slice(-12)} via ${apiUrl}`);
+    const rawTypingTime = Number.isFinite(options?.typingTime) ? Number(options!.typingTime) : 5000;
+    const typingTime = Math.max(1000, Math.min(20000, Math.round(rawTypingTime)));
+    const typingType: 'text' | 'recording' = options?.typingType === 'recording' ? 'recording' : 'text';
 
-    // Green API v5.44+: SendTyping with typingTime (5s default, max 20s)
+    console.log(`[WhatsApp] ✏️ Sending ${typingType} indicator (${typingTime}ms) to ***${chatId.replace(/@.*/, '').slice(-4)} via ${greenApiUrl}`);
+
+    // Green API v5.44+: SendTyping with typingTime (clamped [1000, 20000]ms, default 5000ms)
     const response = await axios.post(endpoint, {
       chatId,
-      typingTime: 5000,
+      typingTime,
+      typingType,
+    }, {
+      timeout: 8_000,
+      maxRedirects: 0,
     });
 
     console.log(`[WhatsApp] ✅ Typing indicator sent successfully. Status: ${response.status}, Data:`, JSON.stringify(response.data));
@@ -494,6 +508,31 @@ export async function sendTypingWithCredentials(
     const status = error?.response?.status;
     const data = error?.response?.data;
     console.error(`[WhatsApp] ❌ Typing indicator FAILED. Status: ${status}, Data:`, JSON.stringify(data), 'Error:', error?.message);
+  }
+}
+
+/**
+ * Mark a Green API chat (or specific incoming message) as read.
+ * Non-blocking — failures are logged and never block AI reply delivery.
+ */
+export async function readGreenChatWithCredentials(
+  instanceId: string,
+  apiToken: string,
+  apiUrl: string,
+  phoneNumber: string,
+  idMessage?: string
+): Promise<void> {
+  try {
+    const greenApiUrl = assertGreenApiUrl(apiUrl);
+    const chatId = formatGreenChatId(phoneNumber);
+    const endpoint = `${greenApiUrl}/waInstance${encodeURIComponent(instanceId)}/readChat/${encodeURIComponent(apiToken)}`;
+    const body = {
+      chatId,
+      ...(idMessage ? { idMessage } : {}),
+    };
+    await axios.post(endpoint, body, { timeout: 8_000, maxRedirects: 0 });
+  } catch (error: any) {
+    console.warn(`[WhatsApp] ⚠️ readChat failed (non-blocking):`, error?.message);
   }
 }
 
@@ -568,21 +607,13 @@ export async function setWebhookUrl(
     if (webhookToken.length < 32) throw new Error('Webhook authorization token is too short');
     
     // Use the correct Green API endpoint: /setSettings/{apiToken}
-    const response = await axios.post(`${baseURL}/setSettings/${apiToken}`, {
-      webhookUrl: webhookUrl,
-      webhookUrlToken: `Bearer ${webhookToken}`,
-      delaySendMessagesMilliseconds: 1000,
-      markIncomingMessagesReaded: 'yes',
-      markIncomingMessagesReadedOnReply: 'yes',
-      outgoingWebhook: 'yes',
-      outgoingMessageWebhook: 'yes',
-      outgoingAPIMessageWebhook: 'yes',
-      incomingWebhook: 'yes',
-      deviceWebhook: 'no',
-      statusInstanceWebhook: 'yes',
-      stateWebhook: 'yes',
-      keepOnlineStatus: 'yes',
-    });
+    const response = await axios.post(
+      `${baseURL}/setSettings/${apiToken}`,
+      buildGreenApiWebhookSettings({
+        webhookUrl,
+        webhookUrlToken: `Bearer ${webhookToken}`,
+      }),
+    );
 
     console.log('[setWebhookUrl] Response:', response.data);
 
@@ -618,9 +649,10 @@ export async function getWebhookSettings(
   apiUrl: string = 'https://api.green-api.com'
 ): Promise<{ webhookUrl?: string; error?: string }> {
   try {
-    const baseURL = `${apiUrl}/waInstance${instanceId}`;
+    const safeOrigin = assertGreenApiUrl(apiUrl);
+    const baseURL = `${safeOrigin}/waInstance${encodeURIComponent(instanceId)}`;
     
-    const response = await axios.get(`${baseURL}/getSettings/${apiToken}`);
+    const response = await axios.get(`${baseURL}/getSettings/${encodeURIComponent(apiToken)}`);
 
     return {
       webhookUrl: response.data?.webhookUrl,
@@ -646,9 +678,10 @@ export async function receiveNotification(
   apiUrl: string = 'https://api.green-api.com'
 ): Promise<{ notification: any | null; receiptId: number | null; error?: string }> {
   try {
-    const baseURL = `${apiUrl}/waInstance${instanceId}`;
+    const safeOrigin = assertGreenApiUrl(apiUrl);
+    const baseURL = `${safeOrigin}/waInstance${encodeURIComponent(instanceId)}`;
     
-    const response = await axios.get(`${baseURL}/receiveNotification/${apiToken}`, {
+    const response = await axios.get(`${baseURL}/receiveNotification/${encodeURIComponent(apiToken)}`, {
       timeout: 45000, // 45 seconds timeout for long polling
       headers: {
         'Connection': 'keep-alive',
@@ -690,9 +723,10 @@ export async function deleteNotification(
   apiUrl: string = 'https://api.green-api.com'
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const baseURL = `${apiUrl}/waInstance${instanceId}`;
+    const safeOrigin = assertGreenApiUrl(apiUrl);
+    const baseURL = `${safeOrigin}/waInstance${encodeURIComponent(instanceId)}`;
     
-    const response = await axios.delete(`${baseURL}/deleteNotification/${apiToken}/${receiptId}`);
+    const response = await axios.delete(`${baseURL}/deleteNotification/${encodeURIComponent(apiToken)}/${receiptId}`);
 
     return { success: response.data?.result === true };
   } catch (error: any) {
@@ -899,15 +933,14 @@ export async function clearWebhookUrl(
   apiUrl: string = 'https://api.green-api.com'
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    // Extract first 4 digits from instanceId for subdomain (Green API format)
-    const instancePrefix = instanceId.substring(0, 4);
-    const baseURL = `https://${instancePrefix}.api.greenapi.com/waInstance${instanceId}`;
+    const greenApiUrl = assertGreenApiUrl(apiUrl);
+    const baseURL = `${greenApiUrl}/waInstance${encodeURIComponent(instanceId)}`;
     
     console.log(`[WhatsApp] Clearing webhook URL for instance ${instanceId}...`);
     
     // Clear webhook settings using setSettings endpoint
     // IMPORTANT: Keep incomingWebhook: 'yes' — it's required for polling to receive messages!
-    const response = await axios.post(`${baseURL}/setSettings/${apiToken}`, {
+    const response = await axios.post(`${baseURL}/setSettings/${encodeURIComponent(apiToken)}`, {
       webhookUrl: '',
       webhookUrlToken: '',
       outgoingWebhook: 'yes',

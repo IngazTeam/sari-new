@@ -10,6 +10,7 @@
  */
 
 import type { CustomerIntent, HesitationAnalysis } from './session-context';
+import type { ConversationUnderstanding } from './conversation-understanding-context';
 import { decideSalesTurnGoal } from './sales-turn-policy';
 import { analyzeHesitation } from './session-context';
 import type { CustomerProfile, CustomerTier } from '../db/customer-intelligence';
@@ -59,6 +60,7 @@ export interface MissionBlock {
   customerState: CustomerIntent;
   hesitation?: HesitationAnalysis;
   objection?: ObjectionAnalysis;
+  objectionRound?: number;
   primaryStrategy: PersuasionStrategy | 'warm_welcome' | 'need_discovery' | 'value_first' | 'trust_building' | 'friction_removal' | 'smooth_closing';
   ctaLevel: CTALevel;
   salesPersona: SalesPersona;
@@ -119,6 +121,20 @@ function sanitizeForMission(text: string): string {
 // ═══════════════════════════════════════════════════════════════
 // Objection Analysis
 // ═══════════════════════════════════════════════════════════════
+
+/** Map semantic understanding objections (`conversation-understanding-context.ts`) to Strategist `ObjectionType`. */
+export function mapUnderstandingObjection(raw?: string | null): ObjectionType | null {
+  switch (raw) {
+    case 'price':          return 'price';
+    case 'value':          return 'competitor';
+    case 'trust':          return 'trust';
+    case 'timing':         return 'delay';
+    case 'fit':            return 'need';
+    case 'decision_maker': return 'friction';
+    case 'other':          return 'friction';
+    default:               return null;
+  }
+}
 
 function analyzeObjection(message: string): ObjectionAnalysis {
   const msg = message.toLowerCase();
@@ -192,9 +208,16 @@ function selectStrategy(
   hesitation?: HesitationAnalysis,
   persona?: SalesPersona,
   merchantId?: number,
+  objectionRound = 1,
 ): MissionBlock['primaryStrategy'] {
   if (intent === 'declined' || intent === 'post_purchase') return 'none';
-  // ── Data-driven: Check Conductor playbook first ──
+  // Explicit 3-Round Price Negotiation Ladder ALWAYS takes priority over global averages
+  if (intent === 'objecting' && objection?.type === 'price') {
+    if (persona === 'premium_consultative') return 'value_comparison'; // Never discount
+    if (objectionRound >= 3) return 'proactive_discount'; // Round 3: conditional grounded concession
+    return 'value_comparison'; // Round 1 & 2: Value framing / catalog alternative first!
+  }
+  // ── Data-driven: Check Conductor playbook next ──
   if (merchantId) {
     const conductorStrategy = getBestStrategy(merchantId, intent);
     if (conductorStrategy) {
@@ -211,7 +234,7 @@ function selectStrategy(
     }
   }
 
-  // ── Fallback: keyword-based logic ──
+  // ── Fallback: semantic/keyword-based logic ──
   // Ready to buy → close!
   if (intent === 'ready_to_buy') return 'smooth_closing';
 
@@ -226,18 +249,18 @@ function selectStrategy(
     return 'friction_removal'; // Default for medium hesitation
   }
 
-  // Objecting — Gulf hierarchy: value → trust → social proof → discount LAST
+  // Objecting — Gulf hierarchy: value → alternative → grounded concession (Round 3 only)
   if (intent === 'objecting' && objection) {
     if (objection.type === 'trust') return 'trust_building';
     if (objection.type === 'competitor') return 'value_comparison';
     if (objection.type === 'need') return 'need_discovery';
     if (objection.type === 'friction') return 'friction_removal';
     if (objection.type === 'delay') return 'friction_removal';
-    // Price — only discount if high intensity AND persona allows
+    // Price — 3-Round Grounded Price Negotiation Ladder
     if (objection.type === 'price') {
       if (persona === 'premium_consultative') return 'value_comparison'; // Never discount
-      if (objection.intensity === 'high') return 'value_comparison';
-      return 'value_comparison'; // Value first!
+      if (objectionRound >= 3) return 'proactive_discount'; // Round 3: conditional grounded concession
+      return 'value_comparison'; // Round 1 & 2: Value framing / catalog alternative first!
     }
   }
 
@@ -256,6 +279,22 @@ function selectStrategy(
 // ═══════════════════════════════════════════════════════════════
 // Memory Directives — Backend decides what GPT sees
 // ═══════════════════════════════════════════════════════════════
+
+function extractMemoryFactValue(profile: CustomerProfile, field: string): unknown {
+  const facts = (profile as any)?.memoryFacts;
+  if (!Array.isArray(facts)) return undefined;
+  const found = facts.find((f: any) => f && f.field === field && f.value !== undefined && f.value !== null);
+  return found?.value;
+}
+
+function formatBudgetFact(budget: unknown): string | null {
+  if (!budget || typeof budget !== 'object') return null;
+  const b = budget as { amountMinor?: unknown; currency?: unknown };
+  if (typeof b.amountMinor !== 'number' || !Number.isFinite(b.amountMinor) || b.amountMinor <= 0) return null;
+  const major = Math.round((b.amountMinor / 100) * 100) / 100;
+  const currency = typeof b.currency === 'string' && b.currency.trim() ? b.currency.trim() : 'SAR';
+  return `${major} ${currency}`;
+}
 
 function buildMemoryDirectives(
   profile: CustomerProfile | null,
@@ -300,14 +339,56 @@ function buildMemoryDirectives(
     });
   }
 
-  // Nickname (أبو فلان) — only Gulf context
-  if (profile.nickname && daysSinceLastSeen < 90) {
+  // Preferred name from memoryFacts (or grounded displayName / legacy nickname)
+  const memPreferredName = extractMemoryFactValue(profile, 'preferredName');
+  const preferredNameRaw = typeof memPreferredName === 'string' && memPreferredName.trim()
+    ? memPreferredName.trim()
+    : (typeof profile.displayName === 'string' && profile.displayName.trim() ? profile.displayName.trim() : null);
+  if (preferredNameRaw) {
+    const safePreferred = sanitizeForMission(preferredNameRaw);
+    directives.push({
+      type: 'preferred_name',
+      value: safePreferred,
+      priority: 'high',
+      usageHint: `نادِ العميل باسمه المفضل "${safePreferred}" بطريقة طبيعية`,
+    });
+  } else if (profile.nickname && daysSinceLastSeen < 90) {
     const safeNickname = sanitizeForMission(profile.nickname);
     directives.push({
       type: 'nickname',
       value: safeNickname,
       priority: 'medium',
       usageHint: `نادِه "${safeNickname}" بطريقة طبيعية`,
+    });
+  }
+
+  // Budget from memoryFacts (or grounded preferences.budget)
+  const memBudget = extractMemoryFactValue(profile, 'budget') ?? (profile.preferences as any)?.budget;
+  const formattedBudget = formatBudgetFact(memBudget);
+  if (formattedBudget && intent !== 'declined' && intent !== 'post_purchase') {
+    directives.push({
+      type: 'budget',
+      value: formattedBudget,
+      priority: 'high',
+      usageHint: `ميزانية العميل المعلنة حدود ${formattedBudget} — رشّح خيارات وبدائل متوافقة مع هذه الميزانية أولاً`,
+    });
+  }
+
+  // Pain points from memoryFacts (or profile.painPoints)
+  const memPainPoints = extractMemoryFactValue(profile, 'painPoints');
+  const painList = Array.isArray(memPainPoints)
+    ? memPainPoints
+    : (Array.isArray(profile.painPoints) ? profile.painPoints : []);
+  const safePainPoints = painList
+    .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    .slice(0, 3)
+    .map(sanitizeForMission);
+  if (safePainPoints.length > 0 && intent !== 'declined') {
+    directives.push({
+      type: 'pain_points',
+      value: safePainPoints.join('، '),
+      priority: 'high',
+      usageHint: `نقاط اهتمام/قلق سابقة للعميل: ${safePainPoints.join('، ')} — طمئنه بمعالجتها بمعلومة موثقة`,
     });
   }
 
@@ -334,6 +415,12 @@ function buildRules(
   strategy: MissionBlock['primaryStrategy'],
   persona: SalesPersona,
   hesitation?: HesitationAnalysis,
+  options?: {
+    objection?: ObjectionAnalysis;
+    objectionRound?: number;
+    understanding?: ConversationUnderstanding | null;
+    budgetDirective?: string;
+  },
 ): { mustInclude: string[]; avoid: string[] } {
   const mustInclude: string[] = [];
   const avoid: string[] = [];
@@ -389,6 +476,37 @@ function buildRules(
   if (strategy === 'value_comparison') {
     mustInclude.push('قارن القيمة المضافة — لا تذكر المنافسين بالاسم');
     avoid.push('لا تعرض خصم كأول حل — ابدأ بالقيمة');
+  }
+
+  // 3-Round Grounded Price Negotiation Ladder
+  if (intent === 'objecting' && options?.objection?.type === 'price') {
+    const round = Math.max(1, Math.min(3, options.objectionRound ?? 1));
+    if (round === 1) {
+      mustInclude.push('سلم التفاوض (الجولة 1 — تأطير القيمة والتشخيص): أبرز القيمة والمزايا الموثقة مقابل السعر، ثم اطرح سؤالاً تشخيصياً ذكياً يناسب نشاط المتجر لمعرفة الأولوية أو السقف المناسب');
+    } else if (round === 2) {
+      mustInclude.push(
+        options.budgetDirective
+          ? `سلم التفاوض (الجولة 2 — بديل الكتالوج): اقترح بديلاً أو باقة موثقة من الكتالوج أو العروض الفعالة تتوافق مع ميزانية العميل (${options.budgetDirective})`
+          : 'سلم التفاوض (الجولة 2 — بديل الكتالوج): اقترح بديلاً أو باقة موثقة من الكتالوج أو العروض الفعالة بسعر أنسب لاحتياجه دون اختلاق أسعار',
+      );
+      avoid.push('لا تخترع خصماً في الجولة 2؛ التزم بالبدائل والعروض الموثقة');
+    } else {
+      mustInclude.push(
+        persona === 'premium_consultative'
+          ? 'سلم التفاوض (الجولة 3 — تثبيت القيمة): التزم بسياسة عدم الخصم التلقائي وركّز على البديل الأنسب أو المزايا الموثقة'
+          : 'سلم التفاوض (الجولة 3 — تنازل مشروط موثق): اعرض خصماً فقط إذا وُجد كود خصم حقيقي موثق أو سمحت سياسة التاجر بذلك، مع توضيح الشروط؛ ممنوع اختلاق خصم غير موجود',
+      );
+    }
+  }
+
+  // Semantic understanding needs & unresolved questions
+  if (options?.understanding?.unresolvedQuestions?.length) {
+    const qs = options.understanding.unresolvedQuestions.slice(0, 3).map(sanitizeForMission).filter(Boolean);
+    if (qs.length) mustInclude.push(`أجب أولاً عن الأسئلة غير المحسومة: ${qs.join(' | ')}`);
+  }
+  if (options?.understanding?.needs?.length) {
+    const needs = options.understanding.needs.slice(0, 4).map(sanitizeForMission).filter(Boolean);
+    if (needs.length) mustInclude.push(`اربط التوصية باحتياجات العميل المحددة: ${needs.join('، ')}`);
   }
 
   // Persona-specific
@@ -454,14 +572,14 @@ function determineNextGoal(intent: CustomerIntent): string {
  * Gives GPT awareness of the sales funnel trajectory.
  * Pure logic — zero cost.
  */
-function planNextTwoMoves(intent: CustomerIntent, objection?: ObjectionAnalysis): string[] {
+function planNextTwoMoves(intent: CustomerIntent, objection?: ObjectionAnalysis, objectionRound = 1): string[] {
   switch (intent) {
     case 'declined':
     case 'post_purchase':
       return [];
     case 'browsing':
       return [
-        'الرسالة الجاية: اسأل عن احتياجه المحدد ("إيش تبي بالضبط؟")',
+        'الرسالة الجاية: اسأل سؤالاً استكشافياً ذكياً يناسب نشاط المتجر لفهم هدف العميل وميزانيته أو استخدامه',
         'بعدها: اقترح المنتج المناسب مع سعره',
       ];
     case 'inquiring':
@@ -472,7 +590,7 @@ function planNextTwoMoves(intent: CustomerIntent, objection?: ObjectionAnalysis)
     case 'comparing':
       return [
         'الرسالة الجاية: أبرز ميزتنا التنافسية الأقوى',
-        'بعدها: اسأل "تبي أجهز لك؟" (soft close)',
+        'بعدها: اسأل "أي الخيارين يناسبك أكثر؟" (alternative/soft close)',
       ];
     case 'hesitating':
       return [
@@ -481,8 +599,20 @@ function planNextTwoMoves(intent: CustomerIntent, objection?: ObjectionAnalysis)
       ];
     case 'objecting':
       if (objection?.type === 'price') {
+        if (objectionRound >= 3) {
+          return [
+            'الجولة 3: تحقق من وجود خصم معتمد أو سياسة تنازل سارية، وإلا ثبّت أنسب بديل موثق للميزانية',
+            'بعدها: إن وافق العميل على الخيار المناسب، انتقل لتأكيد تفاصيل الطلب',
+          ];
+        }
+        if (objectionRound === 2) {
+          return [
+            'الجولة 2: اعرض بديلاً أو باقة موثقة من الكتالوج تناسب الميزانية أو عرضاً فعالاً',
+            'بعدها: إن استمر عائق السعر وكانت السياسة تسمح، افحص استحقاق خصم موثق فقط',
+          ];
+        }
         return [
-          'الرسالة الجاية: أبرز القيمة مقابل السعر',
+          'الجولة 1: أبرز القيمة مقابل السعر مع سؤال تشخيصي ذكي يحدد الميزانية أو الأولوية',
           'بعدها: اعرض بديلاً موثقاً يناسب الميزانية إذا رغب؛ لا تختلق خصماً',
         ];
       }
@@ -525,37 +655,55 @@ export function buildMissionBlock(params: {
   merchantId?: number;
   closingHint?: ClosingDirective;
   lastAssistantMessage?: string;
+  understanding?: ConversationUnderstanding | null;
+  objectionRound?: number;
 }): MissionBlock {
-  const { message, lastSentiment, customerProfile, salesPersona, merchantId } = params;
+  const { message, lastSentiment, customerProfile, salesPersona, merchantId, understanding } = params;
   const goal = decideSalesTurnGoal({ intent: params.intent, customerMessage: message, lastAssistantMessage: params.lastAssistantMessage });
   const intent = goal === 'respect_decline' ? 'declined' : goal === 'explain_requested_information' ? 'inquiring' : params.intent;
   const persona = salesPersona || 'balanced';
+  const round = Math.max(1, Math.min(3, params.objectionRound ?? 1));
 
-  // Analyze hesitation/objection if relevant
-  const hesitation = intent === 'hesitating' ? analyzeHesitation(message) : undefined;
-  const objection = intent === 'objecting' ? analyzeObjection(message) : undefined;
-
-  // Select strategy and CTA (Conductor-aware)
-  const ctaLevel = selectCTALevel(intent, lastSentiment);
-  const primaryStrategy = selectStrategy(intent, objection, hesitation, persona, merchantId);
-
-  // Build rules
-  const { mustInclude, avoid } = buildRules(intent, ctaLevel, primaryStrategy, persona, hesitation);
+  // Analyze hesitation/objection semantically first, with heuristic intensity fallback
+  const semanticObjection = mapUnderstandingObjection(understanding?.objection);
+  let hesitation = intent === 'hesitating' ? analyzeHesitation(message) : undefined;
+  if (hesitation && semanticObjection === 'trust' && hesitation.type !== 'trust') {
+    hesitation = { ...hesitation, type: 'trust' };
+  }
+  const objection: ObjectionAnalysis | undefined = intent === 'objecting'
+    ? (semanticObjection
+      ? { type: semanticObjection, intensity: analyzeObjection(message).intensity }
+      : analyzeObjection(message))
+    : undefined;
 
   // Memory directives
   const memoryDirectives = buildMemoryDirectives(customerProfile, intent);
+  const budgetDirective = memoryDirectives.find(d => d.type === 'budget')?.value;
+
+  // Select strategy and CTA (Conductor-aware + 3-Round Ladder)
+  const ctaLevel = selectCTALevel(intent, lastSentiment);
+  const primaryStrategy = selectStrategy(intent, objection, hesitation, persona, merchantId, round);
+
+  // Build rules
+  const { mustInclude, avoid } = buildRules(intent, ctaLevel, primaryStrategy, persona, hesitation, {
+    objection,
+    objectionRound: objection?.type === 'price' ? round : undefined,
+    understanding,
+    budgetDirective,
+  });
 
   return {
     customerState: intent,
     hesitation,
     objection,
+    objectionRound: objection?.type === 'price' ? round : undefined,
     primaryStrategy,
     ctaLevel,
     salesPersona: persona,
     mustInclude,
     avoid,
     nextGoal: determineNextGoal(intent),
-    nextTwoMoves: planNextTwoMoves(intent, objection),
+    nextTwoMoves: planNextTwoMoves(intent, objection, round),
     memoryDirectives,
     timingContext: intent === 'declined' || intent === 'post_purchase' ? undefined : getTimingContext(merchantId),
     closingHint: intent === 'declined' || intent === 'post_purchase' || goal === 'explain_requested_information' ? undefined : params.closingHint,
@@ -616,7 +764,8 @@ export function missionToPrompt(mission: MissionBlock): string {
 
   if (mission.objection) {
     const intensityLabel = mission.objection.intensity === 'high' ? 'شديد' : mission.objection.intensity === 'medium' ? 'متوسط' : 'خفيف';
-    parts.push(`- نوع الاعتراض: ${mission.objection.type} (${intensityLabel})`);
+    const roundLabel = mission.objectionRound ? ` — جولة التفاوض ${mission.objectionRound}/3` : '';
+    parts.push(`- نوع الاعتراض: ${mission.objection.type} (${intensityLabel})${roundLabel}`);
   }
 
   parts.push(`- الاستراتيجية: **${STRATEGY_LABELS[mission.primaryStrategy] || mission.primaryStrategy}**`);

@@ -168,6 +168,28 @@ export function dashboardHomeLabels(t: Translate) {
     newService: () => t("dashboardHomeUx.newService"),
     newQuote: () => t("dashboardHomeUx.newQuote"),
     newCampaign: () => t("dashboardHomeUx.newCampaign"),
+    storeIntegrations: () => t("dashboardHomeUx.storeIntegrations"),
+    paymentSettings: () => t("dashboardHomeUx.paymentSettings"),
+    manageBookings: () => t("dashboardHomeUx.manageBookings"),
+    viewCalendar: () => t("dashboardHomeUx.viewCalendar"),
+    whatsappChannel: () => t("dashboardHomeUx.whatsappChannel"),
+    servicesCatalog: () => t("dashboardHomeUx.servicesCatalog"),
+    checklistTitle: () => t("dashboardHomeUx.checklistTitle"),
+    checklistSubtitle: () => t("dashboardHomeUx.checklistSubtitle"),
+    checklistProgress: ({ done, total }: { done: number; total: number }) =>
+      t("dashboardHomeUx.checklistProgress", { done, total }),
+    checklistComplete: () => t("dashboardHomeUx.checklistComplete"),
+    checklistShow: () => t("dashboardHomeUx.checklistShow"),
+    checklistHide: () => t("dashboardHomeUx.checklistHide"),
+    checklistStepCatalogStore: () =>
+      t("dashboardHomeUx.checklistStepCatalogStore"),
+    checklistStepCatalogServices: () =>
+      t("dashboardHomeUx.checklistStepCatalogServices"),
+    checklistStepWhatsapp: () => t("dashboardHomeUx.checklistStepWhatsapp"),
+    checklistStepAutoReply: () => t("dashboardHomeUx.checklistStepAutoReply"),
+    checklistStepTestSari: () => t("dashboardHomeUx.checklistStepTestSari"),
+    checklistDone: () => t("dashboardHomeUx.checklistDone"),
+    checklistPending: () => t("dashboardHomeUx.checklistPending"),
     sync: () => t("dashboardHomeUx.sync"),
     lastSync: ({ date }: { date: string | number }) =>
       t("dashboardHomeUx.lastSync", { date }),

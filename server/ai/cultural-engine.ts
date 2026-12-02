@@ -185,6 +185,18 @@ export function buildCulturalPrompt(cultural: CulturalProfile): string {
       prompt += `- التحفيز: "عرض كتير حلو!" / "ما رح تندم!"\n`;
       break;
 
+    case 'maghrebi':
+      prompt += `- تحدث باللهجة المغاربية المفهومة والمهذبة: استخدم "بغيت، واش، كيفاش، بزاف، ديال، مرحبا"\n`;
+      prompt += `- الترحيب: "مرحبا بيك!" أو "أهلاً وسهلاً!"\n`;
+      prompt += `- المناداة: `;
+      if (cultural.preferredAddress) {
+        prompt += `"${cultural.preferredAddress}"\n`;
+      } else {
+        prompt += `"خويا" أو "أختي" أو الاسم مباشرة باحترام\n`;
+      }
+      prompt += `- التحفيز: "عرض زوين بزاف!" / "مرحبا نعاونك!"\n`;
+      break;
+
     case 'english':
       prompt += `- Respond in English only\n`;
       prompt += `- Be professional but warm\n`;

@@ -117,4 +117,27 @@ describe("subscription quota behavior", () => {
     mocks.instances.mockResolvedValue([{ id: 1 }]);
     await expect(checkWhatsAppNumberLimit(7)).resolves.toBe(true);
   });
+  it("applies TRIAL_USAGE_LIMITS when subscription is a planless trial", async () => {
+    mocks.subscription.mockResolvedValue({ status: "trial", planId: null });
+    mocks.count.mockResolvedValue(25);
+    expect(await getRemainingCustomerSlots(7)).toEqual({
+      current: 25,
+      max: 100,
+      remaining: 75,
+      percentage: 25,
+    });
+    await expect(checkCustomerLimit(7, "966500000009")).resolves.toBe(true);
+    await expect(checkWhatsAppNumberLimit(7)).resolves.toBe(true);
+
+    mocks.count.mockResolvedValue(100);
+    await expect(checkCustomerLimit(7, "966500000009")).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+
+    mocks.instances.mockResolvedValue([{ id: 1 }]);
+    await expect(checkWhatsAppNumberLimit(7)).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(mocks.plan).not.toHaveBeenCalled();
+  });
 });

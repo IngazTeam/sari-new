@@ -11,6 +11,7 @@ import {
 } from "./booking-capacity";
 import { assertRuntimeSchema } from "./db/schema-readiness";
 import { assertCalendarRescheduleCapacity } from "./booking-reschedule-state";
+import { decryptSecret } from "./security/secrets";
 
 export class AppointmentConflictError extends Error {
   constructor() {
@@ -149,7 +150,11 @@ export async function reserveAppointmentInTransaction(
     if (integrations.length > 1) throw Error("CALENDAR_TARGET_AMBIGUOUS");
     if (integrations.length === 1) {
       const integration = integrations[0],
-        credentials = JSON.parse(integration.credentials || "{}");
+        credentials = JSON.parse(
+          (integration.credentials
+            ? decryptSecret(integration.credentials)
+            : integration.credentials) || "{}"
+        );
       target = {
         integrationId: integration.id,
         calendarId: integration.calendar_id || "primary",

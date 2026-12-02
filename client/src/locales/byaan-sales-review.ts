@@ -19,6 +19,13 @@ export const byaanSalesReviewAr = {
   notSentHelp: 'سُجل منع هذه المحاولة قبل الاتصال الخارجي. راجع إعدادات الربط واتفاق العميل قبل بدء رحلة جديدة.',
   reportedHelp: 'هذا المرجع مأخوذ من إقرار محفوظ اجتاز فحص الاتساق المحلي. راجعه في حساب الأكاديمية عند الحاجة لتأكيد حالته الحالية. لا يثبت سدادًا.',
   invalidHelp: 'تعذر مطابقة محتوى السجل مع بصمته. حُجبت تفاصيل الإقرار؛ يلزم فحص السجل قبل تأكيد النتيجة للعميل.',
+  outboxHealthTitle: 'مؤشرات صحة صندوق الإرسال والتحويل',
+  outboxHealthy: 'صندوق الإرسال مستقر',
+  outboxPending: 'عمليات قيد المعالجة',
+  outboxAttention: 'عمليات تحتاج مراجعة',
+  outboxReportedCount: 'مُقرّ من بيان: {{count}}',
+  outboxPendingCount: 'قيد الإرسال: {{count}}',
+  outboxAttentionCount: 'يحتاج مراجعة: {{count}}',
 };
 export const byaanSalesReviewEn: Record<keyof typeof byaanSalesReviewAr, string> = {
   recover: 'Check and restore agreement result', recovering: 'Checking restoration…',
@@ -41,4 +48,11 @@ export const byaanSalesReviewEn: Record<keyof typeof byaanSalesReviewAr, string>
   notSentHelp: 'This attempt was stopped before the external request. Review the connection settings and customer agreement before starting a new journey.',
   reportedHelp: 'This reference comes from a saved acknowledgement that passed a local consistency check. Check the academy account to establish its current status. It is not proof of payment.',
   invalidHelp: 'The record did not match its saved digest. Acknowledgement details are hidden; inspect the record before confirming an outcome to the customer.',
+  outboxHealthTitle: 'CRM conversion & outbox health',
+  outboxHealthy: 'Outbox healthy',
+  outboxPending: 'Operations in progress',
+  outboxAttention: 'Operations need attention',
+  outboxReportedCount: 'Byaan acknowledged: {{count}}',
+  outboxPendingCount: 'In progress: {{count}}',
+  outboxAttentionCount: 'Needs review: {{count}}',
 };

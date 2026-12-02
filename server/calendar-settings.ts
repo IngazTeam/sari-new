@@ -1,6 +1,7 @@
 import type { PoolConnection } from "mysql2/promise";
 import { calendarOAuthStore, CalendarOAuthError } from "./calendar-oauth";
 import { privacyHashExact } from "./accounts/privacy-hash";
+import { decryptSecret } from "./security/secrets";
 import {
   calendarDisconnectInput,
   calendarSettingsView,
@@ -21,17 +22,32 @@ async function snapshot(c: PoolConnection, scope: Scope) {
   );
   if (integrations.length > 1 || configs.length > 1)
     throw new CalendarOAuthError("changed");
-  const row = integrations[0],
-    config = configs[0],
+  const rawRow = integrations[0],
+    rawConfig = configs[0],
+    config = rawConfig
+      ? {
+          ...rawConfig,
+          clientSecret: rawConfig.clientSecret
+            ? decryptSecret(rawConfig.clientSecret)
+            : rawConfig.clientSecret,
+        }
+      : undefined,
     oauthReady =
       !!config &&
       Number(config.is_enabled) === 1 &&
       !!config.clientId &&
       !!config.clientSecret;
-  let credentialsValid = false;
-  if (typeof row?.credentials === "string" && row.credentials.length <= 65536)
+  let credentialsValid = false,
+    decryptedCredentials: string | null | undefined = rawRow?.credentials;
+  if (
+    typeof rawRow?.credentials === "string" &&
+    rawRow.credentials.length <= 65536
+  )
     try {
-      const v = JSON.parse(row.credentials),
+      decryptedCredentials = rawRow.credentials
+        ? decryptSecret(rawRow.credentials)
+        : rawRow.credentials;
+      const v = JSON.parse(decryptedCredentials!),
         token = (value: unknown) =>
           typeof value === "string" &&
           value.length > 0 &&
@@ -48,6 +64,9 @@ async function snapshot(c: PoolConnection, scope: Scope) {
     } catch {
       /* Display a damaged credential state without returning the secret. */
     }
+  const row = rawRow
+    ? { ...rawRow, credentials: decryptedCredentials }
+    : undefined;
   if (row && ![0, 1].includes(Number(row.is_active)))
     throw new CalendarOAuthError("changed");
   const active = !!row && Number(row.is_active) === 1,

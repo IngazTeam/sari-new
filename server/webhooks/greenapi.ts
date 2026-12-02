@@ -11,9 +11,11 @@ import {
   createConversation,
   createMessage,
   DuplicateMessageError,
+  findQuotedMessageTextByExternalId,
   getActiveSubscriptionByMerchantId,
   getBotSettings,
-  getConversationsByMerchantId,
+  getConversationByMerchantAndLid,
+  getConversationByMerchantAndPhone,
   getMessagesByConversationId,
   getPool,
   getWhatsAppInstanceByInstanceId,
@@ -22,10 +24,18 @@ import {
   updateConversation,
 } from '../db';
 import type { CustomerProfile } from '../db/customer-intelligence';
-import { sendTextMessage, sendMessageWithCredentials } from '../whatsapp';
+import { sendMessageWithCredentials } from '../whatsapp';
 import { currentInboundExecution } from '../messaging/inbound-context';
 import { InboundBusinessLimitError, type InboundProcessingResult } from '../messaging/inbound-outcome';
 import { whatsAppEffectKey, whatsAppEventEffectKey } from '../channels/whatsapp/effect-key';
+import {
+  isGreenApiYellowCardBlockedPersistent,
+  markGreenApiLiveReplyActive,
+  resolveGreenApiBaseUrl,
+  triggerGreenApiYellowCardBreaker,
+} from '../whatsapp/green-api-safety';
+import { inboundEventKey } from '../messaging/message-identity';
+import { scheduleGreenMediaArchiveToSpaces } from '../whatsapp/media-archive';
 import { chatWithSari } from '../ai/sari-personality';
 import { processVoiceMessage, hasReachedVoiceLimit, incrementVoiceMessageUsage } from '../ai/voice-handler';
 import { extractKeywordsFromMessage } from '../ai/keyword-extraction';
@@ -110,7 +120,55 @@ interface GreenAPIWebhookPayload {
  * Extract phone number from chatId (format: 966501234567@c.us)
  */
 function extractPhoneNumber(chatId: string): string {
+  if (chatId.endsWith('@lid')) return chatId;
   return chatId.split('@')[0];
+}
+
+function resolveInboundCustomerIdentity(payload: GreenAPIWebhookPayload, groupChatId: string | null): {
+  customerPhone: string;
+  chatJid: string;
+  customerLid?: string;
+} {
+  const rawChatId = String(payload.senderData.chatId || '');
+  if (groupChatId) {
+    return {
+      customerPhone: extractPhoneNumber(payload.senderData.sender || rawChatId),
+      chatJid: rawChatId,
+    };
+  }
+  if (rawChatId.endsWith('@lid')) {
+    const senderPN = String((payload.senderData as any).senderPN || '').trim();
+    const sender = String(payload.senderData.sender || '').trim();
+    for (const candidate of [senderPN, sender]) {
+      if (candidate && /@(?:c\.us|s\.whatsapp\.net)$/.test(candidate)) {
+        const digits = candidate.split('@')[0].replace(/\D/g, '');
+        if (digits.length >= 7 && digits.length <= 15) {
+          return {
+            customerPhone: digits,
+            chatJid: rawChatId,
+            customerLid: rawChatId,
+          };
+        }
+      }
+    }
+    return {
+      customerPhone: rawChatId,
+      chatJid: rawChatId,
+      customerLid: rawChatId,
+    };
+  }
+  return {
+    customerPhone: extractPhoneNumber(rawChatId),
+    chatJid: rawChatId,
+  };
+}
+
+function extractQuotedStanzaId(payload: GreenAPIWebhookPayload): string | null {
+  const md: any = payload?.messageData;
+  const raw = md?.extendedTextMessageData?.stanzaId
+    || md?.quotedMessage?.stanzaId
+    || md?.extendedTextMessageData?.quotedMessage?.stanzaId;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
 
 /**
@@ -249,6 +307,101 @@ function isGroupMessage(chatId: string): boolean {
   return chatId.endsWith('@g.us');
 }
 
+function expectedSpacesMediaOrigin(): string | null {
+  const candidates = [process.env.S3_PUBLIC_URL?.trim(), process.env.S3_ENDPOINT?.trim()];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port) {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed env URL
+    }
+  }
+  return null;
+}
+
+function sanitizeInboundMediaUrl(
+  rawUrl: string | undefined,
+  sourceProvider?: 'green_api' | 'meta_cloud',
+): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+      return undefined;
+    }
+    if (parsed.href.length > 500) return undefined;
+    const isTrustedGreenDomain = parsed.hostname.endsWith('.digitaloceanspaces.com')
+      || parsed.hostname.endsWith('.whatsapp.net')
+      || parsed.hostname.endsWith('.green-api.com')
+      || parsed.hostname.endsWith('.greenapi.com')
+      || parsed.hostname.endsWith('.yandexcloud.net')
+      || parsed.hostname.endsWith('.storage.googleapis.com')
+      || parsed.hostname.endsWith('.wa.me');
+    if (isTrustedGreenDomain) return parsed.href;
+    if (sourceProvider === 'meta_cloud') {
+      const spacesOrigin = expectedSpacesMediaOrigin();
+      if (spacesOrigin && parsed.origin === spacesOrigin) {
+        return parsed.href;
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const SLEEP_MODE_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const sleepModeAlertAt = new Map<string, number>();
+
+function extractOutgoingMerchantMedia(payload: GreenAPIWebhookPayload): {
+  messageType: 'image' | 'voice' | 'document';
+  content: string;
+  imageUrl?: string;
+  voiceUrl?: string;
+  mediaUrl?: string;
+} | null {
+  const md = payload?.messageData;
+  if (!md) return null;
+  const typeMessage = md.typeMessage;
+  if (!['imageMessage', 'audioMessage', 'voiceMessage', 'documentMessage', 'videoMessage'].includes(typeMessage)) {
+    return null;
+  }
+  const rawDownloadUrl = md.downloadUrl
+    || md.fileMessageData?.downloadUrl
+    || (md as any).fileMessage?.downloadUrl;
+  const safeUrl = sanitizeInboundMediaUrl(rawDownloadUrl, payload.sourceProvider);
+  const caption = String(md.fileMessageData?.caption || md.caption || '').trim();
+  const fileName = String(md.fileMessageData?.fileName || md.fileName || '').trim();
+
+  if (typeMessage === 'imageMessage') {
+    return {
+      messageType: 'image',
+      content: caption || '[صورة]',
+      ...(safeUrl ? { imageUrl: safeUrl } : {}),
+    };
+  }
+  if (typeMessage === 'audioMessage' || typeMessage === 'voiceMessage') {
+    return {
+      messageType: 'voice',
+      content: caption || '[رسالة صوتية]',
+      ...(safeUrl ? { voiceUrl: safeUrl } : {}),
+    };
+  }
+  const isVideo = typeMessage === 'videoMessage';
+  const fallbackLabel = isVideo
+    ? (fileName ? `[فيديو: ${fileName}]` : '[فيديو]')
+    : (fileName ? `[ملف: ${fileName}]` : '[ملف]');
+  return {
+    messageType: 'document',
+    content: caption || fallbackLabel,
+    ...(safeUrl ? { mediaUrl: safeUrl } : {}),
+  };
+}
+
 /**
  * Get or create conversation
  */
@@ -256,17 +409,23 @@ async function getOrCreateConversation(params: {
   merchantId: number;
   customerPhone: string;
   customerName?: string;
+  chatJid?: string;
+  customerLid?: string;
 }): Promise<number> {
-  // Try to find existing conversation
-  const conversations = await getConversationsByMerchantId(params.merchantId);
-  const existing = conversations.find(c => c.customerPhone === params.customerPhone);
+  // Try to find existing conversation via indexed phone lookup, then @lid fallback
+  let existing = await getConversationByMerchantAndPhone(params.merchantId, params.customerPhone);
+  if (!existing && params.customerLid && typeof getConversationByMerchantAndLid === 'function') {
+    existing = await getConversationByMerchantAndLid(params.merchantId, params.customerLid);
+  }
   
   if (existing) {
-    // Update last message time
+    // Update last message time and backfill chatJid/customerLid if newly observed
     await updateConversation(existing.id, {
       lastMessageAt: new Date().toISOString().slice(0, 19).replace("T", " "),
       status: 'active',
-    });
+      ...(params.chatJid && !(existing as any).chatJid ? { chatJid: params.chatJid } : {}),
+      ...(params.customerLid && !(existing as any).customerLid ? { customerLid: params.customerLid } : {}),
+    } as any);
     return existing.id;
   }
   
@@ -281,9 +440,11 @@ async function getOrCreateConversation(params: {
     merchantId: params.merchantId,
     customerPhone: params.customerPhone,
     customerName: params.customerName || null,
+    chatJid: params.chatJid || null,
+    customerLid: params.customerLid || null,
     lastMessageAt: new Date().toISOString().slice(0, 19).replace("T", " "),
     status: 'active',
-  });
+  } as any);
   
   if (!conversation) {
     throw new Error('Failed to create conversation');
@@ -310,6 +471,7 @@ async function processTextMessage(params: {
   externalId?: string; // Green API idMessage — for dedup
   isGroupMessage?: boolean; // true when reply goes to a group chat
   senderName?: string; // Display name of the sender (for group multi-party context)
+  sourceProvider?: 'green_api' | 'meta_cloud';
 }): Promise<{ response: string; incomingMsgId?: number }> {
   try {
     console.log('[Webhook] Processing text message:', params.messageText, params.imageUrl ? `[with image: ${params.imageUrl.substring(0, 60)}...]` : '');
@@ -338,6 +500,16 @@ async function processTextMessage(params: {
       externalId: params.externalId || null,
       aiResponse: null,
     });
+
+    if (incomingMsg?.id && (params.imageUrl || params.mediaUrl) && params.sourceProvider !== 'meta_cloud') {
+      scheduleGreenMediaArchiveToSpaces({
+        merchantId: params.merchantId,
+        messageId: incomingMsg.id,
+        mediaUrl: params.imageUrl || params.mediaUrl,
+        kind: params.imageUrl ? 'image' : 'document',
+        fileName: params.fileName,
+      });
+    }
     
     // إرسال إشعار بالرسالة الجديدة
     try {
@@ -479,7 +651,7 @@ async function sendResponseWithDelay(params: {
     let result;
     if (params.instanceId && params.token) {
       // Use merchant's WhatsApp instance credentials
-      const apiUrl = params.apiUrl || 'https://api.green-api.com';
+      const apiUrl = resolveGreenApiBaseUrl(params.apiUrl);
       console.log(`[Webhook] Using merchant instance: ${params.instanceId}`);
       result = await sendMessageWithCredentials(
         params.instanceId,
@@ -508,7 +680,11 @@ async function sendResponseWithDelay(params: {
 /**
  * Main webhook handler (Express-compatible)
  */
-export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookResult> {
+export async function handleGreenAPIWebhook(
+  webhookData: any,
+  context?: { expectedMerchantId?: number; source?: 'webhook' | 'polling' },
+): Promise<WebhookResult> {
+  let trackedIncomingMsgId: number | undefined;
   try {
     const payload: GreenAPIWebhookPayload = webhookData;
     
@@ -525,9 +701,18 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
       || payload.typeWebhook === 'outgoingAPIMessageReceived'
       || payload.typeWebhook === 'outgoingAPIMessageWebhook';
     if (isOutgoing) {
-      const instanceId = payload.instanceData.idInstance.toString();
+      const rawInstanceId = payload.instanceData?.idInstance;
+      const instanceId = rawInstanceId !== undefined && rawInstanceId !== null ? String(rawInstanceId) : '';
+      if (!instanceId) return { success: true, message: 'Instance not found' };
       const instance = await getWhatsAppInstanceByInstanceId(instanceId);
-      if (!instance) return { success: true, message: 'Instance not found' };
+      if (
+        !instance
+        || (instance.provider || 'green_api') !== 'green_api'
+        || instance.status !== 'active'
+        || (context?.expectedMerchantId !== undefined && instance.merchantId !== context.expectedMerchantId)
+      ) {
+        return { success: true, message: 'Instance not found' };
+      }
       // API text and media cannot trigger manual takeover commands.
       if (payload.typeWebhook === 'outgoingAPIMessageReceived' || payload.typeWebhook === 'outgoingAPIMessageWebhook') {
         return { success: true, message: 'System message ignored' };
@@ -535,7 +720,21 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
 
       const chatId = (payload as any).chatId || (payload as any).senderData?.chatId;
       if (!chatId || isGroupMessage(chatId)) return { success: true, message: 'Ignored' };
-      const customerPhone = extractPhoneNumber(chatId);
+      const outgoingIdentity = resolveInboundCustomerIdentity(
+        {
+          ...payload,
+          senderData: {
+            ...(payload.senderData || {}),
+            chatId,
+            sender: (payload as any).senderData?.sender || chatId,
+          },
+        } as GreenAPIWebhookPayload,
+        null,
+      );
+      let conv = outgoingIdentity.customerLid
+        ? await getConversationByMerchantAndLid(instance.merchantId, outgoingIdentity.customerLid)
+        : undefined;
+      const customerPhone = conv?.customerPhone || outgoingIdentity.customerPhone;
 
       // Only explicit, standalone controls can change ownership. Normal prose,
       // quoted replies and media captions stay in the manual-message workflow.
@@ -571,8 +770,25 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         }
       }
 
-      const convs = await getConversationsByMerchantId(instance.merchantId);
-      const conv = convs.find(c => c.customerPhone === customerPhone);
+      if (!conv) {
+        conv = await getConversationByMerchantAndPhone(instance.merchantId, outgoingIdentity.customerPhone);
+      }
+
+      if (!conv) {
+        try {
+          conv = await createConversation({
+            merchantId: instance.merchantId,
+            customerPhone: outgoingIdentity.customerPhone,
+            ...(outgoingIdentity.chatJid ? { chatJid: outgoingIdentity.chatJid } : {}),
+            ...(outgoingIdentity.customerLid ? { customerLid: outgoingIdentity.customerLid } : {}),
+            customerName: (payload as any).senderData?.chatName || (payload as any).senderData?.senderName || null,
+            lastMessageAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+            status: 'active',
+          } as any);
+        } catch (createErr) {
+          console.warn('[Takeover] Could not create conversation for new manual chat:', createErr);
+        }
+      }
       if (conv) {
         // P2: Use centralized constant for takeover duration
         const { TAKEOVER_DURATION_MS } = await import('../ai/takeover-constants');
@@ -583,10 +799,40 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         } as any);
         console.log(`[Takeover] Human took over conv ${conv.id} for 24 hours (sliding window — resets on each merchant msg)`);
 
-        if (outText && payload.idMessage) {
+        const outgoingMedia = !outText ? extractOutgoingMerchantMedia(payload) : null;
+        if (payload.idMessage && (outText || outgoingMedia)) {
           const externalId = await manualMessageExternalId(instance.merchantId, conv.id, instanceId, payload.idMessage);
-          try { if (externalId) await createMessage({ conversationId: conv.id, direction: 'outgoing', senderType: 'merchant', messageType: 'text',
-            content: outText, externalId, isProcessed: 1, crmPurpose:'service' }); }
+          try {
+            if (externalId) {
+              if (outText) {
+                await createMessage({ conversationId: conv.id, direction: 'outgoing', senderType: 'merchant', messageType: 'text',
+                  content: outText, externalId, isProcessed: 1, crmPurpose:'service' });
+              } else if (outgoingMedia) {
+                const savedManualMedia = await createMessage({
+                  conversationId: conv.id,
+                  direction: 'outgoing',
+                  senderType: 'merchant',
+                  messageType: outgoingMedia.messageType,
+                  content: outgoingMedia.content,
+                  ...(outgoingMedia.voiceUrl ? { voiceUrl: outgoingMedia.voiceUrl } : {}),
+                  ...(outgoingMedia.imageUrl ? { imageUrl: outgoingMedia.imageUrl } : {}),
+                  ...(outgoingMedia.mediaUrl ? { mediaUrl: outgoingMedia.mediaUrl } : {}),
+                  externalId,
+                  isProcessed: 1,
+                  crmPurpose: 'service',
+                });
+                const manualArchiveUrl = outgoingMedia.voiceUrl || outgoingMedia.imageUrl || outgoingMedia.mediaUrl;
+                if (savedManualMedia?.id && manualArchiveUrl) {
+                  scheduleGreenMediaArchiveToSpaces({
+                    merchantId: instance.merchantId,
+                    messageId: savedManualMedia.id,
+                    mediaUrl: manualArchiveUrl,
+                    kind: outgoingMedia.messageType === 'voice' ? 'voice' : outgoingMedia.messageType === 'image' ? 'image' : 'document',
+                  });
+                }
+              }
+            }
+          }
           catch (error) { if (!(error instanceof DuplicateMessageError)) throw error; }
         }
 
@@ -595,11 +841,12 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         try {
           const { resolveEscalation } = await import('../db/learning');
           const { clearEscalationHold } = await import('../ai/sari-personality');
-          const resolved = payload.idMessage && outText ? await resolveEscalation({
+          const merchantAnswerText = outText || outgoingMedia?.content;
+          const resolved = payload.idMessage && merchantAnswerText ? await resolveEscalation({
             merchantId: instance.merchantId,
             customerPhone: conv.customerPhone,
             conversationId: conv.id,
-            merchantAnswer: outText || '[رد مباشر من التاجر]',
+            merchantAnswer: merchantAnswerText || '[رد مباشر من التاجر]',
           }) : null;
           if (resolved) {
             clearEscalationHold(instance.merchantId, conv.customerPhone);
@@ -617,8 +864,8 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         // Instead, use in-app notification that only the merchant dashboard shows
         try {
           let feedbackLine = '';
-          // Quick AI feedback on merchant reply (only if outText is substantive)
-          if (outText && outText.length > 5) {
+          // Quick AI feedback on merchant reply (only if explicitly enabled and outText is substantive)
+          if (process.env.SARI_MERCHANT_REPLY_FEEDBACK_ENABLED === 'true' && outText && outText.length > 5) {
             try {
               const messages = await getMessagesByConversationId(conv.id);
               const lastCustomerMsg = messages.filter((m: any) => m.direction === 'incoming').pop();
@@ -661,6 +908,116 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
       return { success: true, message: 'Human takeover activated' };
     }
 
+    if (payload.typeWebhook === 'stateInstanceChanged') {
+      const stateInstance = String((payload as any).stateInstance || 'unknown');
+      const rawInstanceId = payload.instanceData?.idInstance;
+      const instanceId = rawInstanceId !== undefined && rawInstanceId !== null ? String(rawInstanceId) : '';
+      const disconnectedStates = new Set(['notAuthorized', 'blocked', 'sleepMode']);
+      if (disconnectedStates.has(stateInstance) || stateInstance === 'yellowCard' || stateInstance === 'authorized') {
+        let merchantId: number | null = null;
+        let instanceRecordId: number | null = null;
+        try {
+          const instance = instanceId ? await getWhatsAppInstanceByInstanceId(instanceId) : undefined;
+          if (
+            instance
+            && (instance.provider || 'green_api') === 'green_api'
+            && (context?.expectedMerchantId === undefined || instance.merchantId === context.expectedMerchantId)
+          ) {
+            merchantId = instance.merchantId;
+            instanceRecordId = instance.id;
+
+            if (stateInstance === 'authorized') {
+              void import('../jobs/whatsapp-health-check')
+                .then(m => m.handleWebhookDisconnectStateChange({
+                  merchantId: instance.merchantId,
+                  instance,
+                  stateInstance: 'authorized',
+                }))
+                .catch(err => console.warn('[Webhook] Failed to resolve disconnect incident on authorized:', err));
+            }
+
+            if (stateInstance === 'blocked' || stateInstance === 'yellowCard') {
+              const wasYellowCardBlocked = await isGreenApiYellowCardBlockedPersistent(instanceId);
+              const pauseMerchantId = instance.status === 'active' && instance.isPrimary === 1 ? instance.merchantId : undefined;
+              await triggerGreenApiYellowCardBreaker(instanceId, pauseMerchantId, `green_api_state_${stateInstance}`);
+              if (stateInstance === 'yellowCard' && !wasYellowCardBlocked) {
+                try {
+                  const { notifyNewMessage } = await import('../_core/notificationService');
+                  await notifyNewMessage(
+                    instance.merchantId,
+                    'تحذير حد الإرسال من واتساب (Yellow Card) ⚠️',
+                    'تلقّى رقم الواتساب تحذير Yellow Card. تم إيقاف إرسال الحملات مؤقتاً لمدة 24 ساعة لحماية الرقم من الحظر.',
+                  );
+                } catch {
+                  // Notification delivery is non-blocking
+                }
+              }
+            }
+
+            if (stateInstance === 'notAuthorized' || stateInstance === 'blocked') {
+              const dbMod = await import('../db');
+              let updatedInstance = instance;
+              if (typeof dbMod.updateWhatsAppInstance === 'function' && instance.status === 'active') {
+                await dbMod.updateWhatsAppInstance(instance.id, { status: 'inactive' });
+                updatedInstance = { ...instance, status: 'inactive' };
+              }
+              void import('../jobs/whatsapp-health-check')
+                .then(m => m.handleWebhookDisconnectStateChange({
+                  merchantId: instance.merchantId,
+                  instance: updatedInstance,
+                  stateInstance,
+                }))
+                .catch(err => console.warn('[Webhook] Async disconnect alert evaluation failed:', err));
+            } else if (stateInstance === 'sleepMode') {
+              const nowMs = Date.now();
+              const lastSleepAlert = sleepModeAlertAt.get(instanceId) ?? 0;
+              if (nowMs - lastSleepAlert >= SLEEP_MODE_ALERT_COOLDOWN_MS) {
+                sleepModeAlertAt.set(instanceId, nowMs);
+                try {
+                  const { notifyNewMessage } = await import('../_core/notificationService');
+                  await notifyNewMessage(
+                    instance.merchantId,
+                    'هاتف الواتساب في وضع السكون 🌙',
+                    'رقم الواتساب دخل في وضع السكون (sleepMode). يُرجى التأكد من بقاء الهاتف متصلاً بالإنترنت ونشطاً.',
+                  );
+                } catch {
+                  // Notification delivery is non-blocking
+                }
+              }
+            }
+          }
+        } catch (stateErr) {
+          console.warn('[Webhook] Failed to process stateInstanceChanged disconnect awareness:', {
+            instanceId,
+            stateInstance,
+            error: stateErr instanceof Error ? stateErr.message : 'unknown_error',
+          });
+        }
+        if (stateInstance !== 'authorized') {
+          console.warn('[Webhook] Green API instance state degraded', {
+            instanceId,
+            merchantId,
+            instanceRecordId,
+            stateInstance,
+          });
+        }
+        return {
+          success: true,
+          message: stateInstance === 'authorized'
+            ? 'Instance state observed: authorized'
+            : `Instance state recorded: ${stateInstance}`,
+        };
+      }
+      console.log('[Webhook] Green API instance state changed', {
+        instanceId,
+        stateInstance,
+      });
+      return {
+        success: true,
+        message: `Instance state observed: ${stateInstance}`,
+      };
+    }
+
     // Only process incoming messages
     if (payload.typeWebhook !== 'incomingMessageReceived') {
       console.log('[Webhook] Ignoring non-message webhook:', payload.typeWebhook);
@@ -681,11 +1038,9 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
       return handleContextualGroup(payload);
     }
 
-    // Extract customer info
-    // GAP-4 FIX: For group messages, use sender (personal phone), not chatId (group ID)
-    const customerPhone = groupChatId
-      ? extractPhoneNumber(payload.senderData.sender || payload.senderData.chatId)
-      : extractPhoneNumber(payload.senderData.chatId);
+    // Extract customer info (preserving @lid when no @c.us phone is available)
+    const { customerPhone, chatJid, customerLid } = resolveInboundCustomerIdentity(payload, groupChatId);
+    const replyTarget = groupChatId || (chatJid.endsWith('@lid') ? chatJid : customerPhone);
     const customerName = payload.senderData.senderName || payload.senderData.chatName;
     
     console.log('[Webhook] Customer:', customerPhone, customerName, groupChatId ? `(group: ${groupChatId})` : '');
@@ -724,9 +1079,13 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         const { getPool } = await import('../db');
         const pool = await getPool();
         if (pool) {
+          const providerKind = (payload as any).sourceProvider === 'meta_cloud' ? 'meta_cloud' : 'green_api';
+          const canonicalExternalId = payload.idMessage.startsWith('inbound:v1:')
+            ? payload.idMessage
+            : `inbound:v1:${inboundEventKey(instance.merchantId, providerKind, instanceId, payload.idMessage)}`;
           const [existing] = await pool.execute(
-            'SELECT id FROM messages WHERE externalId = ? LIMIT 1',
-            [payload.idMessage]
+            'SELECT id FROM messages WHERE externalId IN (?, ?) LIMIT 1',
+            [payload.idMessage, canonicalExternalId]
           );
           if ((existing as any[])?.length > 0) {
             console.log(`[Webhook] ⚡ Duplicate webhook ignored — idMessage ${payload.idMessage} already processed`);
@@ -743,8 +1102,7 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
     // in group context, even if they're the merchant. Merchant mode replies privately
     // which breaks the group reply flow.
     try {
-      const incomingText = merchantReplyText(payload);
-      if (incomingText && !groupChatId) {
+      if (!groupChatId) {
         // ═══ LAYER 0: Compare against the bot's own phone (WID) ═══
         // payload.instanceData.wid = "966XXXXXXXXX@c.us" — the phone the bot runs on
         // instance.phoneNumber = stored phone from whatsapp_instances table
@@ -782,13 +1140,72 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
           // Route ALL messages from escalation chain to merchant handler
           console.log(`[Classify] 🏪 MERCHANT detected: ***${customerPhone.slice(-4)} (merchant ${instance.merchantId})`);
 
+          let incomingText = merchantReplyText(payload);
+
+          if (!incomingText) {
+            const typeMsg = payload.messageData?.typeMessage;
+            if (typeMsg === 'voiceMessage' || typeMsg === 'audioMessage') {
+              const rawAudioUrl = payload.messageData.downloadUrl
+                || payload.messageData.fileMessageData?.downloadUrl
+                || (payload.messageData as any).fileMessage?.downloadUrl;
+              const safeAudioUrl = sanitizeInboundMediaUrl(rawAudioUrl, payload.sourceProvider);
+              if (safeAudioUrl) {
+                try {
+                  const [{ downloadPublicMedia }, { transcribeAudio }] = await Promise.all([
+                    import('../security/download-media'),
+                    import('../ai/openai'),
+                  ]);
+                  const { data: audioBuf } = await downloadPublicMedia(safeAudioUrl);
+                  const transcript = await transcribeAudio(audioBuf, {
+                    merchantId: instance.merchantId,
+                    ...(process.env.SARI_WHISPER_AUTO_DETECT === 'true' ? {} : { language: 'ar' }),
+                  });
+                  if (transcript && transcript.trim()) {
+                    incomingText = transcript.trim();
+                  }
+                } catch (voiceErr) {
+                  console.warn('[MerchantMode] Voice transcription failed (staying in merchant mode):', voiceErr);
+                }
+              }
+              if (!incomingText) {
+                await sendMessageWithCredentials(
+                  instance.instanceId,
+                  instance.token,
+                  resolveGreenApiBaseUrl(instance.apiUrl),
+                  customerPhone,
+                  '🎙️ وصلتني رسالتك الصوتية، لكن تعذر تفريغها نصياً الآن. فضلاً أرسل التوجيه كتابةً أو أعد إرسال المقطع بصوت أوضح.',
+                );
+                return { success: true, message: 'Merchant voice fallback handled' };
+              }
+            } else {
+              const mediaCaption = String(
+                payload.messageData?.fileMessageData?.caption
+                || payload.messageData?.caption
+                || ''
+              ).trim();
+              if (mediaCaption) {
+                incomingText = mediaCaption;
+              } else {
+                await sendMessageWithCredentials(
+                  instance.instanceId,
+                  instance.token,
+                  resolveGreenApiBaseUrl(instance.apiUrl),
+                  customerPhone,
+                  '📩 تم استلام المرفق في وضع التاجر. أرسل التوجيه أو التعليمات كتابةً لاعتمادها أو الرد على العميل.',
+                );
+                return { success: true, message: 'Merchant media acknowledged without entering customer flow' };
+              }
+            }
+          }
+
           const exactQuote = quotedEscalationMessageId(payload);
+          const safeInstanceApiUrl = resolveGreenApiBaseUrl(instance.apiUrl);
           if (!exactQuote) {
             const {handleTeachingDialogue}=await import('../ai/teaching-dialogue-handler');
             const draft=await handleTeachingDialogue(instance.merchantId,incomingText,true);
             if(draft.handled && draft.response){
               const {sendMessageWithCredentials}=await import('../whatsapp');
-              const ack=await sendMessageWithCredentials(instance.instanceId,instance.token,instance.apiUrl||'https://api.green-api.com',customerPhone,draft.response);
+              const ack=await sendMessageWithCredentials(instance.instanceId,instance.token,safeInstanceApiUrl,customerPhone,draft.response);
               return {success:ack.success,message:ack.success?'Teaching draft processed':'Teaching draft acknowledgement not confirmed'};
             }
           }
@@ -797,7 +1214,7 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
           if (onboarding.handled) {
             const { sendMessageWithCredentials } = await import('../whatsapp');
             const ack = await sendMessageWithCredentials(instance.instanceId, instance.token,
-              instance.apiUrl || 'https://api.green-api.com', customerPhone, onboarding.response);
+              safeInstanceApiUrl, customerPhone, onboarding.response);
             if (!ack.success) return {success:false,message:'Onboarding acknowledgement not confirmed'};
             if (onboarding.nextVersion) {
               const {sendOnboardingQuestion}=await import('../automation/onboarding-delivery');
@@ -812,7 +1229,7 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
             if (review.handled) {
               if (!review.response) return { success: false, message: 'Coaching response unavailable' };
               const acknowledgement = await sendMessageWithCredentials(instance.instanceId, instance.token,
-                instance.apiUrl || 'https://api.green-api.com', customerPhone, review.response);
+                safeInstanceApiUrl, customerPhone, review.response);
               if (!acknowledgement.success) return { success: false, message: 'Coaching acknowledgement not confirmed' };
               if (review.nextSessionId && !await sendCurrentCoachingQuestion(instance.merchantId, review.nextSessionId)) {
                 return { success: false, message: 'Coaching next question delivery not confirmed' };
@@ -822,7 +1239,7 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
             const { handleMerchantChat } = await import('../ai/merchant-mode');
             await handleMerchantChat({ merchantId: instance.merchantId, merchantPhone: customerPhone, message: incomingText,
               quotedText: extractQuotedText(payload), quotedMessageId: exactQuote, instanceRecordId: instance.id,
-              instanceId: instance.instanceId, token: instance.token, apiUrl: instance.apiUrl || 'https://api.green-api.com' });
+              instanceId: instance.instanceId, token: instance.token, apiUrl: safeInstanceApiUrl });
             return { success: true, message: 'Merchant quoted reply reviewed' };
           }
 
@@ -833,7 +1250,7 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
           if (teachResult.handled && teachResult.response) {
             const { sendMessageWithCredentials } = await import('../whatsapp');
             const acknowledgement = await sendMessageWithCredentials(instance.instanceId, instance.token,
-              instance.apiUrl || 'https://api.green-api.com', customerPhone, teachResult.response);
+              safeInstanceApiUrl, customerPhone, teachResult.response);
             if (!acknowledgement.success) return { success: false, message: 'Merchant teaching acknowledgement not confirmed' };
             return { success: true, message: 'Merchant teaching analysis processed' };
           }
@@ -851,7 +1268,7 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
             instanceRecordId: instance.id,
             instanceId: (instance as any).instanceId,
             token: (instance as any).token,
-            apiUrl: (instance as any).apiUrl || 'https://api.green-api.com',
+            apiUrl: safeInstanceApiUrl,
           });
 
           console.log(`[MerchantMode] ✅ Handled: ${merchantResult.action}`);
@@ -957,6 +1374,8 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
       merchantId: instance.merchantId,
       customerPhone: conversationPhone,
       customerName: conversationName,
+      chatJid,
+      customerLid,
     });
     
     console.log('[Webhook] Conversation ID:', conversationId, groupChatId ? `(GROUP conv — isolated from private)` : '');
@@ -972,15 +1391,15 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
       let oohImageUrl: string | null = null;
       let oohMediaUrl: string | null = null;
       let oohMsgType: 'text' | 'image' | 'document' = 'text';
-      if (payload.messageData.typeMessage === 'imageMessage' || payload.messageData.typeMessage === 'videoMessage') {
-        const dlUrl = payload.messageData.downloadUrl || payload.messageData.fileMessageData?.downloadUrl;
+      if (payload.messageData.typeMessage === 'imageMessage') {
+        const dlUrl = sanitizeInboundMediaUrl(payload.messageData.downloadUrl || payload.messageData.fileMessageData?.downloadUrl, payload.sourceProvider);
         if (dlUrl) {
-          try { const p = new URL(dlUrl); if (p.protocol === 'https:' && (p.hostname.endsWith('.greenapi.com') || p.hostname.endsWith('.green-api.com') || p.hostname.endsWith('.yandexcloud.net') || p.hostname.endsWith('.whatsapp.net') || p.hostname.endsWith('.wa.me'))) { oohImageUrl = dlUrl; oohMediaUrl = dlUrl; oohMsgType = 'image'; } } catch {}
+          oohImageUrl = dlUrl; oohMediaUrl = dlUrl; oohMsgType = 'image';
         }
-      } else if (payload.messageData.typeMessage === 'documentMessage') {
-        const dlUrl = payload.messageData.downloadUrl || payload.messageData.fileMessageData?.downloadUrl;
+      } else if (payload.messageData.typeMessage === 'documentMessage' || payload.messageData.typeMessage === 'videoMessage') {
+        const dlUrl = sanitizeInboundMediaUrl(payload.messageData.downloadUrl || payload.messageData.fileMessageData?.downloadUrl, payload.sourceProvider);
         if (dlUrl) {
-          try { const p = new URL(dlUrl); if (p.protocol === 'https:' && (p.hostname.endsWith('.greenapi.com') || p.hostname.endsWith('.green-api.com') || p.hostname.endsWith('.yandexcloud.net') || p.hostname.endsWith('.whatsapp.net') || p.hostname.endsWith('.wa.me'))) { oohMediaUrl = dlUrl; oohMsgType = 'document'; } } catch {}
+          oohMediaUrl = dlUrl; oohMsgType = 'document';
         }
       }
       const oohMsg = await createMessage({
@@ -993,13 +1412,22 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         isProcessed: 0,
         externalId: payload.idMessage || null,
       });
+      if (oohMsg?.id && (oohImageUrl || oohMediaUrl) && (payload as any).sourceProvider !== 'meta_cloud') {
+        scheduleGreenMediaArchiveToSpaces({
+          merchantId: instance.merchantId,
+          messageId: oohMsg.id,
+          mediaUrl: oohImageUrl || oohMediaUrl,
+          kind: oohMsgType === 'image' ? 'image' : 'document',
+          fileName: payload.messageData.fileName || payload.messageData.fileMessageData?.fileName,
+        });
+      }
       
       // Send out-of-hours message if configured
       if (reason === 'Outside working hours' || reason === 'Outside working days') {
         if (botSettings.outOfHoursMessage) {
           await sendResponseWithDelay({
             idempotencyKey: whatsAppEffectKey(instance.merchantId, instance.instanceId, oohMsg!.id, 'out_of_hours'),
-            customerPhone: groupChatId || customerPhone,
+            customerPhone: replyTarget,
             message: botSettings.outOfHoursMessage,
             delayMs: 1000,
             instanceId: instance.instanceId,
@@ -1047,18 +1475,18 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         let tkImageUrl: string | null = null;
         let tkMediaUrl: string | null = null;
         let tkMsgType: 'text' | 'image' | 'document' = 'text';
-        if (payload.messageData.typeMessage === 'imageMessage' || payload.messageData.typeMessage === 'videoMessage') {
-          const dlUrl = payload.messageData.downloadUrl || payload.messageData.fileMessageData?.downloadUrl;
+        if (payload.messageData.typeMessage === 'imageMessage') {
+          const dlUrl = sanitizeInboundMediaUrl(payload.messageData.downloadUrl || payload.messageData.fileMessageData?.downloadUrl, payload.sourceProvider);
           if (dlUrl) {
-            try { const p = new URL(dlUrl); if (p.protocol === 'https:' && (p.hostname.endsWith('.greenapi.com') || p.hostname.endsWith('.green-api.com') || p.hostname.endsWith('.yandexcloud.net') || p.hostname.endsWith('.whatsapp.net') || p.hostname.endsWith('.wa.me'))) { tkImageUrl = dlUrl; tkMediaUrl = dlUrl; tkMsgType = 'image'; } } catch {}
+            tkImageUrl = dlUrl; tkMediaUrl = dlUrl; tkMsgType = 'image';
           }
-        } else if (payload.messageData.typeMessage === 'documentMessage') {
-          const dlUrl = payload.messageData.downloadUrl || payload.messageData.fileMessageData?.downloadUrl;
+        } else if (payload.messageData.typeMessage === 'documentMessage' || payload.messageData.typeMessage === 'videoMessage') {
+          const dlUrl = sanitizeInboundMediaUrl(payload.messageData.downloadUrl || payload.messageData.fileMessageData?.downloadUrl, payload.sourceProvider);
           if (dlUrl) {
-            try { const p = new URL(dlUrl); if (p.protocol === 'https:' && (p.hostname.endsWith('.greenapi.com') || p.hostname.endsWith('.green-api.com') || p.hostname.endsWith('.yandexcloud.net') || p.hostname.endsWith('.whatsapp.net') || p.hostname.endsWith('.wa.me'))) { tkMediaUrl = dlUrl; tkMsgType = 'document'; } } catch {}
+            tkMediaUrl = dlUrl; tkMsgType = 'document';
           }
         }
-        await createMessage({
+        const tkMsg = await createMessage({
           conversationId,
           direction: 'incoming',
           messageType: tkMsgType,
@@ -1069,6 +1497,15 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
           externalId: payload.idMessage || null,
           aiResponse: null,
         });
+        if (tkMsg?.id && (tkImageUrl || tkMediaUrl) && (payload as any).sourceProvider !== 'meta_cloud') {
+          scheduleGreenMediaArchiveToSpaces({
+            merchantId: instance.merchantId,
+            messageId: tkMsg.id,
+            mediaUrl: tkImageUrl || tkMediaUrl,
+            kind: tkMsgType === 'image' ? 'image' : 'document',
+            fileName: payload.messageData.fileName || payload.messageData.fileMessageData?.fileName,
+          });
+        }
 
         // ── Notify merchant about new customer message during takeover ──
         try {
@@ -1083,12 +1520,18 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
               const msgPreview = (extractMessageText(payload) || '[media]').substring(0, 200);
               const activeInst = (await getWhatsAppInstancesByMerchantId(instance.merchantId)).find((i: any) => i.status === 'active');
               if (activeInst) {
+                const takeoverEffectKey = tkMsg?.id
+                  ? whatsAppEffectKey(instance.merchantId, (activeInst as any).instanceId, tkMsg.id, 'takeover_alert')
+                  : payload.idMessage
+                    ? whatsAppEventEffectKey(instance.merchantId, (activeInst as any).instanceId, payload.idMessage, 'takeover_alert')
+                    : undefined;
                 await sendMessageWithCredentials(
                   (activeInst as any).instanceId,
                   (activeInst as any).token,
-                  (activeInst as any).apiUrl || 'https://api.green-api.com',
+                  resolveGreenApiBaseUrl((activeInst as any).apiUrl),
                   merchantPhone,
-                  `📩 *رسالة جديدة من العميل* ***${customerPhone.slice(-4)}:\n\n"${msgPreview}"\n\n💡 رد على هذه الرسالة بالجواب وسيوصله للعميل\n🛑 أو أرسل "لا ترد" لإيقاف التنبيهات`
+                  `📩 *رسالة جديدة من العميل* ***${customerPhone.slice(-4)}:\n\n"${msgPreview}"\n\n💡 رد على هذه الرسالة بالجواب وسيوصله للعميل\n🛑 أو أرسل "لا ترد" لإيقاف التنبيهات`,
+                  takeoverEffectKey ? { idempotencyKey: takeoverEffectKey } : undefined,
                 );
               }
             }
@@ -1131,237 +1574,363 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
     // Process message based on type
     let response: string;
     let incomingMsgId: number | undefined;
+    let dispatchedEffectKeys: string[] = [];
+    const presenceStartedAt = Date.now();
 
-    // ── BUG-1 FIX: Send typing indicator IMMEDIATELY while GPT processes ──
-    // Fire-and-forget — non-blocking, just starts "typing..." in WhatsApp
+    // ── Human Presence: Mark read & start typing heartbeat for private Green API AI processing ──
+    // Strictly guarded for Green API instances (never send non-Green tokens!)
+    let heartbeat: { stop: () => void } | null = null;
+    if ((instance.provider || 'green_api') === 'green_api' && (payload as any).sourceProvider !== 'meta_cloud' && !groupChatId) {
+      try {
+        const [{ sendTypingWithCredentials, readGreenChatWithCredentials }, { createGreenTypingHeartbeat }] = await Promise.all([
+          import('../whatsapp'),
+          import('../messaging/human-presence'),
+        ]);
+        const greenApiUrl = resolveGreenApiBaseUrl(instance.apiUrl);
+        void readGreenChatWithCredentials(
+          instance.instanceId,
+          instance.token,
+          greenApiUrl,
+          replyTarget,
+          payload.idMessage
+        ).catch(() => {});
+        heartbeat = createGreenTypingHeartbeat(
+          () => sendTypingWithCredentials(
+            instance.instanceId,
+            instance.token,
+            greenApiUrl,
+            replyTarget,
+            { typingTime: 15000, typingType: 'text' }
+          ),
+          12_000
+        );
+      } catch { /* non-critical */ }
+    }
+
     try {
-      const { sendTypingWithCredentials } = await import('../whatsapp');
-      sendTypingWithCredentials(
-        instance.instanceId,
-        instance.token,
-        instance.apiUrl || `https://${instance.instanceId.substring(0, 4)}.api.greenapi.com`,
-        groupChatId || customerPhone
-      ).catch(() => {}); // truly non-blocking
-    } catch { /* non-critical */ }
+      if (payload.messageData.typeMessage === 'voiceMessage' || payload.messageData.typeMessage === 'audioMessage') {
+        // Voice message — downloadUrl can be at messageData.downloadUrl OR messageData.fileMessageData.downloadUrl
+        const rawAudioDownloadUrl = payload.messageData.downloadUrl 
+          || payload.messageData.fileMessageData?.downloadUrl
+          || (payload.messageData as any).fileMessage?.downloadUrl;
+        
+        if (!rawAudioDownloadUrl) {
+          console.error('[Webhook] No download URL for voice message. messageData keys:', Object.keys(payload.messageData));
+          logDelivery({ merchantId: instance.merchantId, instanceId, customerPhone, customerName, messageType: 'voice', status: 'failed', failureReason: 'voice_no_url', failureDetails: `Keys: ${Object.keys(payload.messageData).join(',')}`, source: 'webhook' });
+          return {
+            success: false,
+            message: 'No download URL for voice message'
+          };
+        }
 
-    if (payload.messageData.typeMessage === 'voiceMessage' || payload.messageData.typeMessage === 'audioMessage') {
-      // Voice message — downloadUrl can be at messageData.downloadUrl OR messageData.fileMessageData.downloadUrl
-      const audioDownloadUrl = payload.messageData.downloadUrl 
-        || payload.messageData.fileMessageData?.downloadUrl
-        || (payload.messageData as any).fileMessage?.downloadUrl;
-      
-      if (!audioDownloadUrl) {
-        console.error('[Webhook] No download URL for voice message. messageData keys:', Object.keys(payload.messageData));
-        logDelivery({ merchantId: instance.merchantId, instanceId, customerPhone, customerName, messageType: 'voice', status: 'failed', failureReason: 'voice_no_url', failureDetails: `Keys: ${Object.keys(payload.messageData).join(',')}`, source: 'webhook' });
-        return {
-          success: false,
-          message: 'No download URL for voice message'
-        };
-      }
-      
-      console.log('[Webhook] Voice message download URL found:', audioDownloadUrl.substring(0, 80) + '...');
-      
-      // FIX-2: Pass externalId for dedup
-      const voiceResult = await processVoiceMessageWebhook({
-        merchantId: instance.merchantId,
-        conversationId,
-        customerPhone,
-        customerName,
-        audioUrl: audioDownloadUrl,
-        externalId: payload.idMessage,
-      });
-      response = voiceResult.response;
-      incomingMsgId = voiceResult.incomingMsgId;
-    } else if (payload.messageData.typeMessage === 'imageMessage' || payload.messageData.typeMessage === 'videoMessage') {
-      // ── Image/Video Message → GPT-4o Vision ──
-      const imageDownloadUrl = payload.messageData.downloadUrl
-        || payload.messageData.fileMessageData?.downloadUrl
-        || (payload.messageData as any).fileMessage?.downloadUrl;
-      
-      const caption = payload.messageData.fileMessageData?.caption
-        || payload.messageData.caption
-        || '';
-      
-      // PEN-IMG-02 FIX: Validate image URL to prevent SSRF
-      let safeImageUrl: string | undefined;
-      if (imageDownloadUrl) {
-        try {
-          const parsed = new URL(imageDownloadUrl);
-          const isTrustedDomain = parsed.protocol === 'https:'
-            && (parsed.hostname.endsWith('.digitaloceanspaces.com')
-              || parsed.hostname.endsWith('.whatsapp.net')
-              || parsed.hostname.endsWith('.green-api.com')
-              || parsed.hostname.endsWith('.greenapi.com')       // GreenAPI without hyphen
-              || parsed.hostname.endsWith('.yandexcloud.net')     // GreenAPI file CDN (Yandex Cloud)
-              || parsed.hostname.endsWith('.storage.googleapis.com') // Google Cloud media
-              || parsed.hostname.endsWith('.wa.me'));
-          
-          if (isTrustedDomain) {
-            safeImageUrl = imageDownloadUrl;
+        const audioDownloadUrl = sanitizeInboundMediaUrl(rawAudioDownloadUrl, payload.sourceProvider);
+        if (!audioDownloadUrl) {
+          console.warn('[Webhook] ⚠️ Untrusted or invalid voice URL blocked');
+          logDelivery({ merchantId: instance.merchantId, instanceId, customerPhone, customerName, messageType: 'voice', status: 'failed', failureReason: 'voice_untrusted_url', source: 'webhook' });
+          return {
+            success: false,
+            message: 'Untrusted download URL for voice message'
+          };
+        }
+        
+        console.log('[Webhook] Voice message download URL found:', audioDownloadUrl.substring(0, 80) + '...');
+        
+        // FIX-2: Pass externalId for dedup
+        const voiceResult = await processVoiceMessageWebhook({
+          merchantId: instance.merchantId,
+          conversationId,
+          customerPhone,
+          customerName,
+          audioUrl: audioDownloadUrl,
+          externalId: payload.idMessage,
+        });
+        response = voiceResult.response;
+        incomingMsgId = voiceResult.incomingMsgId;
+        trackedIncomingMsgId = incomingMsgId;
+      } else if (payload.messageData.typeMessage === 'imageMessage') {
+        // ── Image Message → GPT-4o Vision ──
+        const imageDownloadUrl = payload.messageData.downloadUrl
+          || payload.messageData.fileMessageData?.downloadUrl
+          || (payload.messageData as any).fileMessage?.downloadUrl;
+        
+        const caption = payload.messageData.fileMessageData?.caption
+          || payload.messageData.caption
+          || '';
+        
+        // PEN-IMG-02 FIX: Validate image URL to prevent SSRF
+        const safeImageUrl = sanitizeInboundMediaUrl(imageDownloadUrl, payload.sourceProvider);
+        if (imageDownloadUrl && !safeImageUrl) {
+          console.warn('[Webhook] ⚠️ Untrusted or invalid image URL blocked');
+        }
+        
+        if (!safeImageUrl) {
+          // No valid image URL — process caption-only if available
+          if (caption) {
+            const captionResult = await processTextMessage({
+              merchantId: instance.merchantId,
+              conversationId,
+              customerPhone,
+              customerName,
+              messageText: caption,
+              externalId: payload.idMessage,
+              isGroupMessage: !!groupChatId,
+              senderName: groupChatId ? (payload.senderData.senderName || customerName) : undefined,
+            });
+            response = captionResult.response;
+            incomingMsgId = captionResult.incomingMsgId;
+          } else if (imageDownloadUrl) {
+            // URL exists but untrusted — still acknowledge the image
+            const imgAckResult = await processTextMessage({
+              merchantId: instance.merchantId,
+              conversationId,
+              customerPhone,
+              customerName,
+              messageText: '[صورة من العميل]',
+              externalId: payload.idMessage,
+              isGroupMessage: !!groupChatId,
+              senderName: groupChatId ? (payload.senderData.senderName || customerName) : undefined,
+            });
+            response = imgAckResult.response;
+            incomingMsgId = imgAckResult.incomingMsgId;
           } else {
-            console.warn(`[Webhook] ⚠️ Untrusted image URL domain blocked: ${parsed.hostname}`);
+            logDelivery({ merchantId: instance.merchantId, instanceId, customerPhone, customerName, messageType: 'other', status: 'dropped', failureReason: 'image_no_url', failureDetails: `typeMessage: ${payload.messageData.typeMessage}`, source: 'webhook' });
+            return { success: true, message: 'No download URL for image' };
           }
-        } catch {
-          console.warn(`[Webhook] ⚠️ Invalid image URL format: ${String(imageDownloadUrl).substring(0, 60)}`);
-        }
-      }
-      
-      if (!safeImageUrl) {
-        // No valid image URL — process caption-only if available
-        if (caption) {
-          const captionResult = await processTextMessage({
-            merchantId: instance.merchantId,
-            conversationId,
-            customerPhone,
-            customerName,
-            messageText: caption,
-            externalId: payload.idMessage,
-          });
-          response = captionResult.response;
-          incomingMsgId = captionResult.incomingMsgId;
-        } else if (imageDownloadUrl) {
-          // URL exists but untrusted — still acknowledge the image
-          const imgAckResult = await processTextMessage({
-            merchantId: instance.merchantId,
-            conversationId,
-            customerPhone,
-            customerName,
-            messageText: '[صورة من العميل]',
-            externalId: payload.idMessage,
-          });
-          response = imgAckResult.response;
-          incomingMsgId = imgAckResult.incomingMsgId;
         } else {
-          logDelivery({ merchantId: instance.merchantId, instanceId, customerPhone, customerName, messageType: 'other', status: 'dropped', failureReason: 'image_no_url', failureDetails: `typeMessage: ${payload.messageData.typeMessage}`, source: 'webhook' });
-          return { success: true, message: 'No download URL for image' };
+          const messageText = caption || '[صورة من العميل — صفها وتفاعل معها]';
+          
+          console.log(`[Webhook] 🖼️ Image message with URL: ${safeImageUrl.substring(0, 80)}...${caption ? ` caption: ${caption.substring(0, 50)}` : ''}`);
+          
+          const imgResult = await processTextMessage({
+            merchantId: instance.merchantId,
+            conversationId,
+            customerPhone,
+            customerName,
+            messageText,
+            imageUrl: safeImageUrl,
+            externalId: payload.idMessage,
+            isGroupMessage: !!groupChatId,
+            senderName: groupChatId ? (payload.senderData.senderName || customerName) : undefined,
+            sourceProvider: payload.sourceProvider,
+          });
+          response = imgResult.response;
+          incomingMsgId = imgResult.incomingMsgId;
         }
-      } else {
-        const mediaType = payload.messageData.typeMessage === 'imageMessage' ? 'صورة' : 'فيديو';
-        const messageText = caption || `[${mediaType} من العميل — صفها وتفاعل معها]`;
-        
-        console.log(`[Webhook] 🖼️ Image/video message with URL: ${safeImageUrl.substring(0, 80)}...${caption ? ` caption: ${caption.substring(0, 50)}` : ''}`);
-        
-        const imgResult = await processTextMessage({
+      } else if (payload.messageData.typeMessage === 'videoMessage') {
+        // ── Video Message: NEVER pass video (.mp4) URLs into GPT-4o Vision image_url ──
+        const videoDownloadUrl = payload.messageData.downloadUrl
+          || payload.messageData.fileMessageData?.downloadUrl
+          || (payload.messageData as any).fileMessage?.downloadUrl;
+        const caption = String(
+          payload.messageData.fileMessageData?.caption
+          || payload.messageData.caption
+          || ''
+        ).trim();
+        const safeVideoUrl = sanitizeInboundMediaUrl(videoDownloadUrl, payload.sourceProvider);
+
+        if (!safeVideoUrl && !caption && !videoDownloadUrl) {
+          logDelivery({ merchantId: instance.merchantId, instanceId, customerPhone, customerName, messageType: 'other', status: 'dropped', failureReason: 'video_no_url', failureDetails: `typeMessage: ${payload.messageData.typeMessage}`, source: 'webhook' });
+          return { success: true, message: 'No download URL for video' };
+        }
+
+        const videoMessageText = caption
+          ? `[فيديو من العميل]: ${caption}`
+          : '[فيديو من العميل]';
+        const videoResult = await processTextMessage({
+          merchantId: instance.merchantId,
+          conversationId,
+          customerPhone,
+          customerName,
+          messageText: videoMessageText,
+          mediaUrl: safeVideoUrl,
+          externalId: payload.idMessage,
+          isGroupMessage: !!groupChatId,
+          senderName: groupChatId ? (payload.senderData.senderName || customerName) : undefined,
+          sourceProvider: payload.sourceProvider,
+        });
+        response = videoResult.response;
+        incomingMsgId = videoResult.incomingMsgId;
+      } else if (payload.messageData.typeMessage === 'documentMessage') {
+        // ── Document/File Message ──
+        const docDownloadUrl = payload.messageData.downloadUrl
+          || payload.messageData.fileMessageData?.downloadUrl
+          || (payload.messageData as any).fileMessage?.downloadUrl;
+        const docFileName = payload.messageData.fileMessageData?.fileName
+          || (payload.messageData as any).fileName
+          || 'document';
+        const docCaption = payload.messageData.fileMessageData?.caption
+          || payload.messageData.caption
+          || '';
+
+        const safeDocUrl = sanitizeInboundMediaUrl(docDownloadUrl, payload.sourceProvider);
+        if (docDownloadUrl && !safeDocUrl) {
+          console.warn('[Webhook] ⚠️ Untrusted or invalid document URL blocked');
+        }
+
+        const cleanDocName = String(docFileName || 'document').replace(/[\u0000-\u001f\u007f<>\[\]]/g, '').trim() || 'document';
+        let messageText = docCaption || `[ملف: ${cleanDocName}]`;
+        const isPdf = /\.pdf$/i.test(cleanDocName)
+          || String(payload.messageData.fileMessageData?.mimeType || '').toLowerCase() === 'application/pdf';
+        if (safeDocUrl && isPdf) {
+          try {
+            const { downloadPublicMedia } = await import('../security/download-media');
+            const { data: pdfBuffer } = await downloadPublicMedia(safeDocUrl, 5 * 1024 * 1024);
+            // Verify %PDF- magic bytes before parsing untrusted customer files
+            if (pdfBuffer.length < 5 || pdfBuffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+              throw new Error('Invalid PDF signature');
+            }
+            const pdfParseMod: any = await import('pdf-parse');
+            let rawExtracted = '';
+            const parseWithTimeout = <T,>(promise: Promise<T>, timeoutMs = 6_000): Promise<T> =>
+              Promise.race([
+                promise,
+                new Promise<never>((_, reject) => {
+                  const t = setTimeout(() => reject(new Error('PDF parse timeout')), timeoutMs);
+                  t.unref?.();
+                }),
+              ]);
+            if (typeof pdfParseMod.PDFParse === 'function') {
+              const parser = new pdfParseMod.PDFParse({ data: pdfBuffer });
+              try {
+                const parsed = await parseWithTimeout(parser.getText({ first: 1, last: 20 }));
+                rawExtracted = String((parsed as any)?.text || '');
+              } finally {
+                await parser.destroy().catch(() => {});
+              }
+            } else if (typeof pdfParseMod.default === 'function') {
+              const parsed = await parseWithTimeout(pdfParseMod.default(pdfBuffer));
+              rawExtracted = String((parsed as any)?.text || '');
+            }
+            const extractedText = rawExtracted
+              .replace(/[\u0000-\u001f\u007f<>\[\]]/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 4000);
+            if (extractedText) {
+              messageText = `${messageText}\n\nمحتوى الملف المرفق من العميل: ${extractedText}`;
+            }
+          } catch (pdfErr: any) {
+            console.warn('[Webhook] ⚠️ PDF extraction skipped (non-blocking):', pdfErr?.message);
+          }
+        }
+
+        console.log(`[Webhook] 📎 Document message: ${docFileName}${safeDocUrl ? ` URL: ${safeDocUrl.substring(0, 80)}...` : ' (no URL)'}`);
+
+        const docResult = await processTextMessage({
           merchantId: instance.merchantId,
           conversationId,
           customerPhone,
           customerName,
           messageText,
-          imageUrl: safeImageUrl,
+          mediaUrl: safeDocUrl,
+          fileName: docFileName,
           externalId: payload.idMessage,
+          isGroupMessage: !!groupChatId,
+          senderName: groupChatId ? (payload.senderData.senderName || customerName) : undefined,
+          sourceProvider: payload.sourceProvider,
         });
-        response = imgResult.response;
-        incomingMsgId = imgResult.incomingMsgId;
-      }
-    } else if (payload.messageData.typeMessage === 'documentMessage') {
-      // ── Document/File Message ──
-      const docDownloadUrl = payload.messageData.downloadUrl
-        || payload.messageData.fileMessageData?.downloadUrl
-        || (payload.messageData as any).fileMessage?.downloadUrl;
-      const docFileName = payload.messageData.fileMessageData?.fileName
-        || (payload.messageData as any).fileName
-        || 'document';
-      const docCaption = payload.messageData.fileMessageData?.caption
-        || payload.messageData.caption
-        || '';
-
-      // Validate URL (same SSRF check as images)
-      let safeDocUrl: string | undefined;
-      if (docDownloadUrl) {
-        try {
-          const parsed = new URL(docDownloadUrl);
-          const isTrustedDomain = parsed.protocol === 'https:'
-            && (parsed.hostname.endsWith('.digitaloceanspaces.com')
-              || parsed.hostname.endsWith('.whatsapp.net')
-              || parsed.hostname.endsWith('.green-api.com')
-              || parsed.hostname.endsWith('.greenapi.com')
-              || parsed.hostname.endsWith('.yandexcloud.net')
-              || parsed.hostname.endsWith('.storage.googleapis.com')
-              || parsed.hostname.endsWith('.wa.me'));
-          if (isTrustedDomain) safeDocUrl = docDownloadUrl;
-          else console.warn(`[Webhook] ⚠️ Untrusted doc URL domain blocked: ${parsed.hostname}`);
-        } catch {
-          console.warn(`[Webhook] ⚠️ Invalid doc URL format: ${String(docDownloadUrl).substring(0, 60)}`);
-        }
-      }
-
-      const messageText = docCaption || `[ملف: ${docFileName}]`;
-      console.log(`[Webhook] 📎 Document message: ${docFileName}${safeDocUrl ? ` URL: ${safeDocUrl.substring(0, 80)}...` : ' (no URL)'}`);
-
-      const docResult = await processTextMessage({
-        merchantId: instance.merchantId,
-        conversationId,
-        customerPhone,
-        customerName,
-        messageText,
-        mediaUrl: safeDocUrl,
-        fileName: docFileName,
-        externalId: payload.idMessage,
-      });
-      response = docResult.response;
-      incomingMsgId = docResult.incomingMsgId;
-    } else {
-      // Text message (and other types)
-      let messageText = extractMessageText(payload);
-      
-      if (!messageText) {
-        console.log('[Webhook] No text content in message, ignoring');
-        logDelivery({ merchantId: instance.merchantId, instanceId, customerPhone, customerName, messageType: 'other', status: 'dropped', failureReason: 'no_text_content', failureDetails: `typeMessage: ${payload.messageData.typeMessage}`, source: 'webhook' });
-        return {
-          success: true,
-          message: 'No text content in message'
-        };
-      }
-
-      // SEC-G1 FIX: Strip bot @mention from group messages before AI processing
-      // WhatsApp mentions can appear as @phone or @DisplayName depending on the client
-      if (groupChatId) {
-        const botPhone = payload.instanceData.wid ? payload.instanceData.wid.split('@')[0] : '';
-        if (botPhone) {
-          // Strip @phone format (e.g. "@966501234567")
-          messageText = messageText.replace(new RegExp(`@${botPhone}\\s*`, 'g'), '');
-        }
-        // Strip any remaining @mention tokens (WhatsApp uses invisible chars around mentions)
-        // This catches @DisplayName mentions that don't contain the phone number
-        messageText = messageText.replace(/\u200e/g, '').replace(/\u200f/g, '').trim();
-        // If the message is now empty after stripping, use a default
+        response = docResult.response;
+        incomingMsgId = docResult.incomingMsgId;
+      } else {
+        // Text message (and other types)
+        let messageText = extractMessageText(payload);
+        
         if (!messageText) {
-          messageText = 'مرحبا';
+          console.log('[Webhook] No text content in message, ignoring');
+          logDelivery({ merchantId: instance.merchantId, instanceId, customerPhone, customerName, messageType: 'other', status: 'dropped', failureReason: 'no_text_content', failureDetails: `typeMessage: ${payload.messageData.typeMessage}`, source: 'webhook' });
+          return {
+            success: true,
+            message: 'No text content in message'
+          };
         }
+
+        // Recover original quoted text via stanzaId when Green API omits quoted body
+        if (messageText.startsWith('[رد على رسالة سابقة]\n')) {
+          const stanzaId = extractQuotedStanzaId(payload);
+          if (stanzaId && typeof findQuotedMessageTextByExternalId === 'function') {
+            const recoveredQuote = await findQuotedMessageTextByExternalId(instance.merchantId, stanzaId);
+            if (recoveredQuote) {
+              const safeQuote = sanitizeForPrompt(recoveredQuote.substring(0, 300));
+              messageText = messageText.replace('[رد على رسالة سابقة]', `[رد على رسالة: "${safeQuote}"]`);
+            }
+          }
+        }
+
+        // SEC-G1 FIX: Strip bot @mention from group messages before AI processing
+        // WhatsApp mentions can appear as @phone or @DisplayName depending on the client
+        if (groupChatId) {
+          const botPhone = payload.instanceData.wid ? payload.instanceData.wid.split('@')[0] : '';
+          if (botPhone) {
+            // Strip @phone format (e.g. "@966501234567")
+            messageText = messageText.replace(new RegExp(`@${botPhone}\\s*`, 'g'), '');
+          }
+          // Strip any remaining @mention tokens (WhatsApp uses invisible chars around mentions)
+          // This catches @DisplayName mentions that don't contain the phone number
+          messageText = messageText.replace(/\u200e/g, '').replace(/\u200f/g, '').trim();
+          // If the message is now empty after stripping, use a default
+          if (!messageText) {
+            messageText = 'مرحبا';
+          }
+        }
+        
+        const textResult = await processTextMessage({
+          merchantId: instance.merchantId,
+          conversationId,
+          customerPhone,
+          customerName,
+          messageText,
+          externalId: payload.idMessage,
+          isGroupMessage: !!groupChatId,
+          senderName: groupChatId ? (payload.senderData.senderName || customerName) : undefined,
+        });
+        response = textResult.response;
+        incomingMsgId = textResult.incomingMsgId;
       }
+      trackedIncomingMsgId = incomingMsgId;
       
-      const textResult = await processTextMessage({
-        merchantId: instance.merchantId,
-        conversationId,
-        customerPhone,
-        customerName,
-        messageText,
-        externalId: payload.idMessage,
-        isGroupMessage: !!groupChatId,
-        senderName: groupChatId ? (payload.senderData.senderName || customerName) : undefined,
+      // ── FIX-1: Send to WhatsApp FIRST, then save outgoing + mark processed ──
+      // GAP-4 FIX: Reply to group chatId when triggered from mention/keyword group modes
+      const { parseAICommands } = await import('../ai');
+      const { buildReplyPlan, dispatchReplyPlan } = await import('../messaging/reply-plan');
+      const { computeRemainingHumanDelayMs } = await import('../messaging/human-presence');
+      const richReply = await parseAICommands(response, instance.merchantId);
+      response = richReply.text;
+      const replyPlan = buildReplyPlan({
+        merchantId: instance.merchantId, instanceId: instance.id, providerAccount: instance.instanceId,
+        eventId: payload.idMessage, conversationId, incomingMessageId: incomingMsgId, ownershipVersion: replyOwnershipVersion,
+        to: replyTarget, text: response, welcome: plannedWelcome, media: richReply.media,
+        humanMultiBubble: !groupChatId,
       });
-      response = textResult.response;
-      incomingMsgId = textResult.incomingMsgId;
+      dispatchedEffectKeys = replyPlan.effects.map(e => e.idempotencyKey).filter(Boolean);
+      if ((instance.provider || 'green_api') === 'green_api') {
+        markGreenApiLiveReplyActive(instance.instanceId);
+      }
+      const deliveryDelayMs = computeRemainingHumanDelayMs(presenceStartedAt, (botSettings.responseDelay ?? 2) * 1000);
+      const onBeforeBubble = !groupChatId && (instance.provider || 'green_api') === 'green_api' && payload.sourceProvider !== 'meta_cloud'
+        ? async () => {
+            const { sendTypingWithCredentials } = await import('../whatsapp');
+            await sendTypingWithCredentials(
+              instance.instanceId,
+              instance.token,
+              resolveGreenApiBaseUrl(instance.apiUrl),
+              replyTarget,
+              { typingTime: 4000, typingType: 'text' },
+            );
+          }
+        : undefined;
+      const delivery = await dispatchReplyPlan(replyPlan, deliveryDelayMs, {
+        humanPacing: !groupChatId,
+        ...(onBeforeBubble ? { onBeforeBubble } : {}),
+      });
+      if (delivery === 'human_takeover') return { success: true, message: 'Human takeover suppressed pending reply' };
+      if (delivery === 'reply_reserved') return { success: true, message: 'Another reply owns this incoming message; pending reply suppressed' };
+    } finally {
+      heartbeat?.stop();
     }
-    
-    // ── FIX-1: Send to WhatsApp FIRST, then save outgoing + mark processed ──
-    // GAP-4 FIX: Reply to group chatId when triggered from mention/keyword group modes
-    const { parseAICommands } = await import('../ai');
-    const { buildReplyPlan, dispatchReplyPlan } = await import('../messaging/reply-plan');
-    const richReply = await parseAICommands(response, instance.merchantId);
-    response = richReply.text;
-    const replyPlan = buildReplyPlan({
-      merchantId: instance.merchantId, instanceId: instance.id, providerAccount: instance.instanceId,
-      eventId: payload.idMessage, conversationId, incomingMessageId: incomingMsgId, ownershipVersion: replyOwnershipVersion,
-      to: groupChatId || customerPhone, text: response, welcome: plannedWelcome, media: richReply.media,
-    });
-    const delivery = await dispatchReplyPlan(replyPlan, (botSettings.responseDelay ?? 2) * 1000);
-    if (delivery === 'human_takeover') return { success: true, message: 'Human takeover suppressed pending reply' };
-    if (delivery === 'reply_reserved') return { success: true, message: 'Another reply owns this incoming message; pending reply suppressed' };
     
     // ── FIX-1: Save outgoing message + mark incoming as processed AFTER successful send ──
     try {
-      await createMessage({
+      const savedOutgoingMsg = await createMessage({
         conversationId,
         direction: 'outgoing',
         senderType: 'assistant',
@@ -1372,6 +1941,23 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
         isProcessed: 1,
         aiResponse: response,
       });
+
+      if (savedOutgoingMsg?.id && dispatchedEffectKeys.length > 0) {
+        try {
+          const pool = await getPool();
+          if (pool) {
+            const placeholders = dispatchedEffectKeys.map(() => '?').join(',');
+            await pool.execute(
+              `UPDATE whatsapp_message_deliveries
+                  SET message_id = ?
+                WHERE merchant_id = ? AND idempotency_key IN (${placeholders}) AND message_id IS NULL`,
+              [savedOutgoingMsg.id, instance.merchantId, ...dispatchedEffectKeys],
+            );
+          }
+        } catch {
+          // Best-effort delivery correlation
+        }
+      }
       
       // Subscription usage is settled once from the channel receipt by the reply quota ledger.
       
@@ -1470,7 +2056,7 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
             sendMessage: async (phone, msg) => {
               const sent = await sendMessageWithCredentials(
                 instance.instanceId, instance.token,
-                instance.apiUrl || 'https://api.green-api.com',
+                resolveGreenApiBaseUrl(instance.apiUrl),
                 phone, msg
               );
               if (!sent.success) throw new Error('Supplementary delivery was not confirmed');
@@ -1514,21 +2100,25 @@ export async function handleGreenAPIWebhook(webhookData: any): Promise<WebhookRe
       } catch (_) { /* ignore lookup errors in error handler */ }
     }
     
-    // Helper: send limit notification using merchant's credentials
+    // Helper: send limit notification using merchant's instance via canonical WhatsApp service
     const sendLimitNotification = async (message: string) => {
-      if (!customerPhone) return;
+      if (!customerPhone || !instance?.merchantId) return;
       try {
-        if (instance?.instanceId && instance?.token) {
-          await sendMessageWithCredentials(
-            instance.instanceId,
-            instance.token,
-            instance.apiUrl || 'https://api.greenapi.com',
-            customerPhone,
-            message
-          );
-        } else {
-          await sendTextMessage(customerPhone, message);
-        }
+        const accountKey = instance.instanceId || instanceId || String(instance.id);
+        const limitEffectKey = trackedIncomingMsgId
+          ? whatsAppEffectKey(instance.merchantId, accountKey, trackedIncomingMsgId, 'limit_notice')
+          : webhookData?.idMessage
+            ? whatsAppEventEffectKey(instance.merchantId, accountKey, String(webhookData.idMessage), 'limit_notice')
+            : `limit_notice:${instance.merchantId}:${Date.now()}`;
+        const { sendMerchantWhatsApp } = await import('../channels/whatsapp/service');
+        await sendMerchantWhatsApp({
+          merchantId: instance.merchantId,
+          instanceRecordId: instance.id,
+          to: customerPhone,
+          kind: 'text',
+          text: message,
+          idempotencyKey: limitEffectKey,
+        });
       } catch (sendError) {
         console.error('[Webhook] Failed to send limit notification:', sendError);
       }

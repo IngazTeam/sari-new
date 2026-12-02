@@ -22,11 +22,19 @@ export function normalizeRequestPhone(value: string) {
 function ConnectionDialog({ target, close, done, trigger }: { target: QRTarget; close: () => void; done: () => void; trigger: HTMLButtonElement | null }) {
   const { t } = useTranslation();
   const completed = useRef(false);
+  const [tab, setTab] = useState<'qr' | 'phone'>('qr');
+  const [pairingPhone, setPairingPhone] = useState('');
+  const [pairingCodeValue, setPairingCodeValue] = useState<string | null>(null);
+  const [pairingError, setPairingError] = useState(false);
   const ref = { requestId: target.id, source: target.type === 'request' ? target.source : 'current' as const };
   const requestQR = trpc.whatsappWorkspace.qr.useQuery(ref, { enabled: target.type === 'request', retry: false, refetchOnWindowFocus: false });
   const requestCheck = trpc.whatsappWorkspace.confirm.useQuery(ref, { enabled: target.type === 'request', retry: false, refetchOnWindowFocus: false, refetchInterval: query => query.state.error ? false : 3000 });
   const instanceQR = trpc.whatsappInstances.getReconnectQR.useQuery({ instanceId: target.id }, { enabled: target.type === 'instance', retry: false, refetchOnWindowFocus: false });
   const instanceCheck = trpc.whatsappInstances.confirmReconnect.useQuery({ instanceId: target.id }, { enabled: target.type === 'instance', retry: false, refetchOnWindowFocus: false, refetchInterval: query => query.state.error ? false : 3000 });
+  const pairingMutation = trpc.whatsappWorkspace.pairingCode.useMutation({
+    onSuccess: data => { setPairingError(false); setPairingCodeValue(data.code); },
+    onError: () => { setPairingError(true); },
+  });
   const qr = target.type === 'request' ? requestQR : instanceQR;
   const check = target.type === 'request' ? requestCheck : instanceCheck;
   const code = target.type === 'request' ? requestQR.data?.qrCodeUrl : instanceQR.data?.qrCode;
@@ -38,9 +46,52 @@ function ConnectionDialog({ target, close, done, trigger }: { target: QRTarget; 
   return <Dialog open onOpenChange={open => { if (!open) close(); }}><DialogContent className="max-w-md" closeLabel={t('merchantUx.whatsappWorkspace.close')} onCloseAutoFocus={event => { if (trigger?.isConnected) { event.preventDefault(); trigger.focus(); } }}><DialogHeader>
     <DialogTitle>{t('merchantUx.whatsappWorkspace.qrTitle')}</DialogTitle><DialogDescription className="leading-7">{t('merchantUx.whatsappWorkspace.qrHint')}</DialogDescription>
   </DialogHeader><div className="min-w-0 space-y-4">
-    {qr.isFetching ? <p role="status">{t('merchantUx.whatsappWorkspace.qrLoading')}</p> : qr.isError || (!code && !already) ? <p role="alert">{t('merchantUx.whatsappWorkspace.qrFailed')}</p> : code ? <div className="mx-auto w-full max-w-64 rounded-xl border bg-white p-3"><img className="aspect-square h-auto w-full" src={`data:image/png;base64,${code}`} alt={t('merchantUx.whatsappWorkspace.qrAlt')} /></div> : <p role="status">{t('merchantUx.whatsappWorkspace.qrAlready')}</p>}
+    <div role="tablist" className="grid grid-cols-2 gap-2 rounded-lg bg-muted p-1">
+      <Button type="button" size="sm" role="tab" aria-selected={tab === 'phone'} variant={tab === 'phone' ? 'default' : 'ghost'} onClick={() => setTab('phone')}>{t('merchantUx.whatsappWorkspace.tabPhone')}</Button>
+      <Button type="button" size="sm" role="tab" aria-selected={tab === 'qr'} variant={tab === 'qr' ? 'default' : 'ghost'} onClick={() => setTab('qr')}>{t('merchantUx.whatsappWorkspace.tabQr')}</Button>
+    </div>
+    {tab === 'qr' ? (
+      qr.isFetching ? <p role="status">{t('merchantUx.whatsappWorkspace.qrLoading')}</p>
+        : qr.isError || (!code && !already) ? <p role="alert">{t('merchantUx.whatsappWorkspace.qrFailed')}</p>
+        : code ? <div className="mx-auto w-full max-w-64 rounded-xl border bg-white p-3"><img className="aspect-square h-auto w-full" src={`data:image/png;base64,${code}`} alt={t('merchantUx.whatsappWorkspace.qrAlt')} /></div>
+        : <p role="status">{t('merchantUx.whatsappWorkspace.qrAlready')}</p>
+    ) : (
+      <div className="space-y-3">
+        <p className="text-sm leading-6 text-muted-foreground">{t('merchantUx.whatsappWorkspace.phoneLinkHint')}</p>
+        <form className="space-y-3" onSubmit={event => {
+          event.preventDefault();
+          const cleaned = normalizeRequestPhone(pairingPhone).replace(/^\+/, '');
+          if (!/^[1-9]\d{7,14}$/.test(cleaned)) { setPairingError(true); return; }
+          setPairingError(false);
+          if (target.type === 'request') {
+            pairingMutation.mutate({ requestId: target.id, source: target.source, phoneNumber: cleaned });
+          } else {
+            pairingMutation.mutate({ instanceId: target.id, phoneNumber: cleaned });
+          }
+        }}>
+          <div className="space-y-1.5">
+            <Label htmlFor="wa-pairing-phone">{t('merchantUx.whatsappWorkspace.phoneLinkInputLabel')}</Label>
+            <Input id="wa-pairing-phone" dir="ltr" type="tel" placeholder={t('merchantUx.whatsappWorkspace.phoneLinkPlaceholder')} value={pairingPhone} disabled={pairingMutation.isPending} onChange={e => setPairingPhone(e.target.value)} />
+          </div>
+          <Button type="submit" className="w-full" disabled={pairingMutation.isPending}>
+            {pairingMutation.isPending ? t('merchantUx.whatsappWorkspace.phoneLinkLoading') : t('merchantUx.whatsappWorkspace.phoneLinkRequest')}
+          </Button>
+        </form>
+        {pairingError && <p role="alert" className="text-sm text-destructive">{t('merchantUx.whatsappWorkspace.phoneLinkFailed')}</p>}
+        {pairingCodeValue && (
+          <div className="space-y-2 rounded-xl border bg-muted/40 p-3 text-center">
+            <p className="text-xs text-muted-foreground">{t('merchantUx.whatsappWorkspace.phoneLinkCodeLabel')}</p>
+            <p dir="ltr" className="font-mono text-2xl font-bold tracking-widest">{pairingCodeValue}</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => {
+              void navigator.clipboard?.writeText(pairingCodeValue);
+              toast.success(t('merchantUx.whatsappWorkspace.phoneLinkCopied'));
+            }}>{t('merchantUx.whatsappWorkspace.phoneLinkCopy')}</Button>
+          </div>
+        )}
+      </div>
+    )}
     {checkError ? <div role="alert"><p>{t('merchantUx.whatsappWorkspace.qrCheckError')}</p><Button className="mt-2" variant="outline" disabled={check.isFetching} onClick={() => { void check.refetch(); }}>{t('merchantUx.whatsappWorkspace.checkAgain')}</Button></div> : <p role="status" className="text-sm text-muted-foreground">{t('merchantUx.whatsappWorkspace.qrWaiting')}</p>}
-  </div><DialogFooter><Button variant="outline" onClick={close}>{t('merchantUx.whatsappWorkspace.close')}</Button><Button disabled={qr.isFetching} onClick={() => { void qr.refetch(); }}>{t('merchantUx.whatsappWorkspace.qrRefresh')}</Button></DialogFooter></DialogContent></Dialog>;
+  </div><DialogFooter><Button variant="outline" onClick={close}>{t('merchantUx.whatsappWorkspace.close')}</Button>{tab === 'qr' && <Button disabled={qr.isFetching} onClick={() => { void qr.refetch(); }}>{t('merchantUx.whatsappWorkspace.qrRefresh')}</Button>}</DialogFooter></DialogContent></Dialog>;
 }
 
 export default function WhatsAppInstancesPage() {
@@ -61,6 +112,13 @@ export default function WhatsAppInstancesPage() {
   const [qr, setQR] = useState<QRTarget | null>(null);
   const [metaPending, setMetaPending] = useState(false);
   const opener = useRef<HTMLButtonElement | null>(null);
+  const hadAction = useRef(false);
+  useEffect(() => {
+    if (hadAction.current && !action && !qr && opener.current?.isConnected) {
+      opener.current.focus();
+    }
+    hadAction.current = Boolean(action);
+  }, [action, qr]);
   const refresh = () => { void instances.refetch(); void usage.refetch(); void requests.refetch(); };
   const success = () => { toast.success(t('merchantUx.whatsappWorkspace.saved')); setAction(null); refresh(); };
   const failure = () => setActionError(true);
@@ -69,12 +127,14 @@ export default function WhatsAppInstancesPage() {
   const reconnect = trpc.whatsappInstances.reconnect.useMutation({ onSuccess: (_, variables) => { setAction(null); setQR({ type: 'instance', id: variables.instanceId }); refresh(); }, onError: failure });
   const verify = trpc.whatsappInstances.refreshInstance.useMutation({ onSuccess: () => { toast.success(t('merchantUx.whatsappWorkspace.saved')); refresh(); }, onError: () => toast.error(t('merchantUx.whatsappWorkspace.actionFailed')) });
   const meta = trpc.whatsappInstances.completeMetaEmbeddedSignup.useMutation();
+  const autoProvision = trpc.whatsappWorkspace.autoProvision.useMutation();
   const create = trpc.whatsappRequests.create.useMutation({ onSuccess: () => { setRequestOpen(false); setPhone(''); setBusiness(''); refresh(); toast.success(t('merchantUx.whatsappWorkspace.requestSent')); }, onError: () => setRequestError(true) });
   const pending = toggle.isPending || primary.isPending || reconnect.isPending;
   const date = (value: string | null) => value && Number.isFinite(new Date(value).getTime()) ? new Date(value).toLocaleDateString(i18n.language.startsWith('ar') ? 'ar-SA-u-ca-gregory' : 'en-GB') : t('merchantUx.whatsappWorkspace.unavailable');
   const canAdd = !usage.isError && !usage.isLoading && usage.data?.known && (usage.data.remaining ?? 0) > 0;
   const openRequest = requests.data?.some(r => r.status === 'pending' || r.status === 'approved');
   const canRequest = canAdd && !requests.isError && !requests.isLoading && !openRequest;
+  const isMetaConfigured = Boolean(import.meta.env.VITE_META_APP_ID && import.meta.env.VITE_META_CONFIG_ID);
   const status = { active: t('merchantUx.whatsappWorkspace.active'), inactive: t('merchantUx.whatsappWorkspace.inactive'), pending: t('merchantUx.whatsappWorkspace.pending'), expired: t('merchantUx.whatsappWorkspace.expired') };
   const requestStatus = { pending: t('merchantUx.whatsappWorkspace.review'), approved: t('merchantUx.whatsappWorkspace.approved'), rejected: t('merchantUx.whatsappWorkspace.rejected'), completed: t('merchantUx.whatsappWorkspace.completed') };
   const actionTitles = { pause: t('merchantUx.whatsappWorkspace.pauseTitle'), activate: t('merchantUx.whatsappWorkspace.activateTitle'), primary: t('merchantUx.whatsappWorkspace.primaryTitle'), change: t('merchantUx.whatsappWorkspace.changeTitle') };
@@ -85,9 +145,31 @@ export default function WhatsAppInstancesPage() {
 
   return <div className="min-w-0 space-y-6">
     <header className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-3xl font-bold">{t('merchantUx.whatsappWorkspace.title')}</h1><p className="mt-2 text-muted-foreground">{t('merchantUx.whatsappWorkspace.description')}</p></div><Button variant="outline" disabled={instances.isFetching || requests.isFetching || usage.isFetching} onClick={refresh}>{t('merchantUx.whatsappWorkspace.refresh')}</Button></header>
-    <Card><CardContent className="space-y-4 pt-6"><p className="max-w-3xl text-sm leading-7 text-muted-foreground">{t('merchantUx.whatsappWorkspace.providerHint')}</p><div className="flex flex-wrap gap-3">
-      <Button disabled={!canAdd || metaPending} onClick={async () => { if (metaPending) return; setMetaPending(true); try { const result = await launchMetaEmbeddedSignup(); await meta.mutateAsync({ merchantId, ...result }); toast.success(t('merchantUx.whatsappWorkspace.metaSuccess')); refresh(); } catch { toast.error(t('merchantUx.whatsappWorkspace.metaFailed')); } finally { setMetaPending(false); } }}>{metaPending ? t('merchantUx.whatsappWorkspace.saving') : t('merchantUx.whatsappWorkspace.meta')}</Button>
-      <Button variant="outline" disabled={!canRequest} onClick={event => { opener.current = event.currentTarget; setRequestError(false); setRequestOpen(true); }}>{t('merchantUx.whatsappWorkspace.qrRequest')}</Button>
+    <Card><CardContent className="space-y-4 pt-6"><p className="max-w-3xl text-sm leading-7 text-muted-foreground">{isMetaConfigured ? t('merchantUx.whatsappWorkspace.providerHint') : t('merchantUx.whatsappWorkspace.greenProviderHint')}</p><div className="flex flex-wrap gap-3">
+      {isMetaConfigured && <Button disabled={!canAdd || metaPending} onClick={async () => { if (metaPending) return; setMetaPending(true); try { const result = await launchMetaEmbeddedSignup(); await meta.mutateAsync({ merchantId, ...result }); toast.success(t('merchantUx.whatsappWorkspace.metaSuccess')); refresh(); } catch { toast.error(t('merchantUx.whatsappWorkspace.metaFailed')); } finally { setMetaPending(false); } }}>{metaPending ? t('merchantUx.whatsappWorkspace.saving') : t('merchantUx.whatsappWorkspace.meta')}</Button>}
+      <Button variant={isMetaConfigured ? 'outline' : 'default'} disabled={!canRequest || autoProvision.isPending} onClick={async event => {
+        opener.current = event.currentTarget;
+        setRequestError(false);
+        try {
+          const res = await autoProvision.mutateAsync({});
+          refresh();
+          if (res.readyForPairing) {
+            setQR({ type: 'request', id: res.requestId, source: res.source });
+          } else {
+            toast.success(t('merchantUx.whatsappWorkspace.requestSent'));
+          }
+        } catch (err: any) {
+          const code = err?.data?.code;
+          if (code === 'CONFLICT') {
+            refresh();
+            toast.info(t('merchantUx.whatsappWorkspace.pendingHint'));
+          } else if (code === 'TOO_MANY_REQUESTS' || code === 'FORBIDDEN') {
+            toast.error(t('merchantUx.whatsappWorkspace.requestFailed'));
+          } else {
+            setRequestOpen(true);
+          }
+        }
+      }}>{autoProvision.isPending ? t('merchantUx.whatsappWorkspace.autoProvisionLoading') : t('merchantUx.whatsappWorkspace.qrRequest')}</Button>
     </div>{openRequest && <p className="text-sm" role="status">{t('merchantUx.whatsappWorkspace.pendingHint')}</p>}</CardContent></Card>
     <Card><CardHeader><CardTitle>{t('merchantUx.whatsappWorkspace.usage')}</CardTitle><CardDescription className="leading-7">{t('merchantUx.whatsappWorkspace.usageHint')}</CardDescription></CardHeader><CardContent>
       {usage.isError || usage.data && !usage.data.known ? <QueryStateCard kind="error" title={t('merchantUx.whatsappWorkspace.usageError')} retryLabel={t('merchantUx.whatsappWorkspace.retry')} onRetry={() => { void usage.refetch(); }} /> : usage.isLoading ? <p role="status">{t('merchantUx.whatsappWorkspace.loading')}</p> : <div className="flex flex-wrap items-center justify-between gap-4"><div><p className="text-2xl font-semibold"><bdi>{usage.data?.total} / {usage.data?.max === 999999 ? '∞' : usage.data?.max}</bdi></p><p className="text-sm text-muted-foreground">{t('merchantUx.whatsappWorkspace.remaining')}: {usage.data?.max === 999999 ? '∞' : usage.data?.remaining}</p></div><Button variant="outline" onClick={() => navigate('/merchant/subscription')}>{t('merchantUx.whatsappWorkspace.plans')}</Button></div>}
@@ -116,7 +198,7 @@ export default function WhatsAppInstancesPage() {
         <div className="space-y-2"><Label htmlFor="wa-business">{t('merchantUx.whatsappWorkspace.business')}</Label><Input id="wa-business" value={business} disabled={create.isPending} onChange={event => setBusiness(event.target.value)} aria-invalid={fieldErrors.business} aria-describedby={fieldErrors.business ? 'wa-business-error' : undefined} />{fieldErrors.business && <p id="wa-business-error" role="alert" className="text-sm text-destructive">{t('merchantUx.whatsappWorkspace.businessError')}</p>}</div>
         {requestError && <p role="alert" className="text-sm text-destructive">{t('merchantUx.whatsappWorkspace.requestFailed')}</p>}<DialogFooter><Button type="button" variant="outline" disabled={create.isPending} onClick={() => setRequestOpen(false)}>{t('merchantUx.whatsappWorkspace.cancel')}</Button><Button type="submit" disabled={create.isPending || !canRequest}>{create.isPending ? t('merchantUx.whatsappWorkspace.saving') : t('merchantUx.whatsappWorkspace.sendRequest')}</Button></DialogFooter>
       </form></DialogContent></Dialog>
-    <AlertDialog open={!!action} onOpenChange={open => { if (!open && !pending) setAction(null); }}><AlertDialogContent onCloseAutoFocus={event => { if (qr) { event.preventDefault(); return; } if (opener.current?.isConnected) { event.preventDefault(); opener.current.focus(); } }}><AlertDialogHeader><AlertDialogTitle>{action && actionTitles[action.type]}</AlertDialogTitle><AlertDialogDescription className="leading-7">{action && actionHints[action.type]} <bdi>{action?.phone}</bdi></AlertDialogDescription></AlertDialogHeader>{actionError && <p role="alert" className="text-sm text-destructive">{t('merchantUx.whatsappWorkspace.actionFailed')}</p>}<AlertDialogFooter><AlertDialogCancel disabled={pending}>{t('merchantUx.whatsappWorkspace.keep')}</AlertDialogCancel><AlertDialogAction disabled={pending} onClick={event => { event.preventDefault(); if (!action || pending) return; setActionError(false); if (action.type === 'change') reconnect.mutate({ instanceId: action.id }); else if (action.type === 'primary') primary.mutate({ merchantId, id: action.id }); else toggle.mutate({ merchantId, id: action.id, newStatus: action.type === 'activate' ? 'active' : 'inactive' }); }}>{pending ? t('merchantUx.whatsappWorkspace.saving') : t('merchantUx.whatsappWorkspace.confirm')}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
+    <AlertDialog open={!!action} onOpenChange={open => { if (!open && !pending) { setAction(null); if (!qr && opener.current?.isConnected) { opener.current.focus(); } } }}><AlertDialogContent onCloseAutoFocus={event => { if (qr) { event.preventDefault(); return; } if (opener.current?.isConnected) { event.preventDefault(); opener.current.focus(); } }}><AlertDialogHeader><AlertDialogTitle>{action && actionTitles[action.type]}</AlertDialogTitle><AlertDialogDescription className="leading-7">{action && actionHints[action.type]} <bdi>{action?.phone}</bdi></AlertDialogDescription></AlertDialogHeader>{actionError && <p role="alert" className="text-sm text-destructive">{t('merchantUx.whatsappWorkspace.actionFailed')}</p>}<AlertDialogFooter><AlertDialogCancel disabled={pending}>{t('merchantUx.whatsappWorkspace.keep')}</AlertDialogCancel><AlertDialogAction disabled={pending} onClick={event => { event.preventDefault(); if (!action || pending) return; setActionError(false); if (action.type === 'change') reconnect.mutate({ instanceId: action.id }); else if (action.type === 'primary') primary.mutate({ merchantId, id: action.id }); else toggle.mutate({ merchantId, id: action.id, newStatus: action.type === 'activate' ? 'active' : 'inactive' }); }}>{pending ? t('merchantUx.whatsappWorkspace.saving') : t('merchantUx.whatsappWorkspace.confirm')}</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     {qr && <ConnectionDialog key={`${qr.type}:${qr.type === 'request' ? qr.source : ''}:${qr.id}`} target={qr} trigger={opener.current} close={() => setQR(null)} done={() => { setQR(null); toast.success(t('merchantUx.whatsappWorkspace.connected')); refresh(); }} />}
   </div>;
 }

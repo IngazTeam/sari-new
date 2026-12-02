@@ -1150,8 +1150,22 @@ export const appRouter = router({
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Merchant not found' });
         }
 
-        const whatsapp = await import('./whatsapp');
-        return await whatsapp.sendTextMessage(input.phoneNumber, input.message);
+        const [{ randomUUID }, { sendMerchantWhatsApp }] = await Promise.all([
+          import('node:crypto'),
+          import('./channels/whatsapp/service'),
+        ]);
+        const result = await sendMerchantWhatsApp({
+          merchantId: merchant.id,
+          to: input.phoneNumber,
+          kind: 'text',
+          text: input.message,
+          idempotencyKey: `manual_send:${merchant.id}:${randomUUID()}`,
+        });
+        return {
+          success: result.accepted,
+          messageId: result.providerMessageId,
+          error: result.errorCode,
+        };
       }),
 
     // Send image message
@@ -1169,8 +1183,24 @@ export const appRouter = router({
           throw new TRPCError({ code: 'NOT_FOUND', message: 'Merchant not found' });
         }
 
-        const whatsapp = await import('./whatsapp');
-        return await whatsapp.sendImageMessage(input.phoneNumber, input.imageUrl, input.caption);
+        const [{ randomUUID }, { sendMerchantWhatsApp }] = await Promise.all([
+          import('node:crypto'),
+          import('./channels/whatsapp/service'),
+        ]);
+        const result = await sendMerchantWhatsApp({
+          merchantId: merchant.id,
+          to: input.phoneNumber,
+          kind: 'image',
+          mediaUrl: input.imageUrl,
+          fileName: 'image.jpg',
+          text: input.caption?.slice(0, 1024),
+          idempotencyKey: `manual_image:${merchant.id}:${randomUUID()}`,
+        });
+        return {
+          success: result.accepted,
+          messageId: result.providerMessageId,
+          error: result.errorCode,
+        };
       }),
 
     ...whatsappDiagnosticProcedures,
@@ -1669,6 +1699,42 @@ export const appRouter = router({
   }),
 
   whatsappWorkspace: whatsappWorkspaceRouter,
+
+  whatsappPool: router({
+    list: adminProcedure.query(async () => {
+      const { listPoolInstances } = await import('./channels/whatsapp/instance-pool');
+      return listPoolInstances();
+    }),
+    summary: adminProcedure.query(async () => {
+      const { getPoolSummary } = await import('./channels/whatsapp/instance-pool');
+      return getPoolSummary();
+    }),
+    addBulk: adminProcedure
+      .input(z.object({
+        entries: z.array(z.object({
+          instanceId: z.string().trim().regex(/^\d{5,30}$/),
+          token: z.string().trim().min(1).max(512),
+          apiUrl: z.string().trim().url().optional(),
+          notes: z.string().trim().max(255).optional(),
+        })).min(1).max(100),
+      }))
+      .mutation(async ({ input }) => {
+        const { addPoolInstances } = await import('./channels/whatsapp/instance-pool');
+        return addPoolInstances(input.entries);
+      }),
+    retire: adminProcedure
+      .input(z.object({ id: z.number().int().positive() }))
+      .mutation(async ({ input }) => {
+        const { retirePoolInstance } = await import('./channels/whatsapp/instance-pool');
+        return retirePoolInstance(input.id);
+      }),
+    recycle: adminProcedure
+      .input(z.object({ id: z.number().int().positive() }))
+      .mutation(async ({ input }) => {
+        const { recyclePoolInstance } = await import('./channels/whatsapp/instance-pool');
+        return recyclePoolInstance(input.id);
+      }),
+  }),
 
   // WhatsApp Instances Management
   whatsappInstances: router({
@@ -3026,7 +3092,7 @@ export const appRouter = router({
           getPaymentLinkAvailability,
           halalasToTapAmount,
           isTapPaymentReady,
-          normalizeSaudiPhone,
+          normalizeGccPhone,
           readPaymentLinkId,
           readPaymentLinkContext,
           validateTapCheckoutCharge,
@@ -3067,9 +3133,9 @@ export const appRouter = router({
           throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'عملة رابط الدفع غير مدعومة' });
         }
 
-        let phoneNumber: string;
+        let gccPhone: ReturnType<typeof normalizeGccPhone>;
         try {
-          phoneNumber = normalizeSaudiPhone(input.customerPhone);
+          gccPhone = normalizeGccPhone(input.customerPhone);
         } catch {
           throw new TRPCError({ code: 'BAD_REQUEST', message: 'رقم الجوال غير صالح' });
         }
@@ -3086,7 +3152,7 @@ export const appRouter = router({
           customer: {
             first_name: input.customerName,
             email: input.customerEmail,
-            phone: { country_code: '966', number: phoneNumber },
+            phone: { country_code: gccPhone.countryCode, number: gccPhone.nationalNumber },
           },
           source: { id: 'src_all' },
           redirect: { url: publicPaymentUrls.linkStatus(link.linkId) },
@@ -3136,7 +3202,7 @@ export const appRouter = router({
           merchantId: link.merchantId,
           orderId: link.orderId,
           bookingId: link.bookingId,
-          customerPhone: `+966${phoneNumber}`,
+          customerPhone: gccPhone.e164,
           customerName: input.customerName,
           customerEmail: input.customerEmail || null,
           amount: link.amount,

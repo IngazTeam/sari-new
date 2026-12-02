@@ -4,6 +4,7 @@
  */
 
 import { transcribeAudio } from './openai';
+import { scheduleGreenMediaArchiveToSpaces } from '../whatsapp/media-archive';
 import { sql } from 'drizzle-orm';
 import { markCrmMessage } from '../integrations/byaan-crm-message';
 import { downloadPublicMedia } from '../security/download-media';
@@ -59,12 +60,18 @@ export async function processVoiceMessage(params: {
     console.log('[Voice Handler] Transcribing audio...');
     const transcription = await transcribeAudio(audioBuffer, {
       merchantId: params.merchantId,
-      language: 'ar', // Arabic by default
+      ...(process.env.SARI_WHISPER_AUTO_DETECT === 'true' ? {} : { language: 'ar' }), // Arabic by default unless auto-detect is enabled
     });
     
 
     // UPDATE placeholder with actual transcription
     if (placeholderMsg?.id) {
+      scheduleGreenMediaArchiveToSpaces({
+        merchantId: params.merchantId,
+        messageId: placeholderMsg.id,
+        mediaUrl: params.audioUrl,
+        kind: 'voice',
+      });
       const { getDb } = await import('../db/connection');
       const database = await getDb();
       if (database) {

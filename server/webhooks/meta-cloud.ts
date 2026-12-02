@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { getPool, getWhatsAppInstanceById } from '../db';
 import { acceptWhatsAppEvent } from '../messaging/ingress';
+import { inboundEventKey } from '../messaging/message-identity';
 import { recordInboundWhatsAppReceipt, updateWhatsAppDeliveryStatus } from '../channels/whatsapp/service';
 import { constantTimeWebhookValueEqual, verifyMetaWebhookSignature } from './meta-webhook-security';
 import { storagePut } from '../storage';
@@ -28,7 +29,7 @@ function extractMetaMessageText(message: any): string | null {
 }
 
 async function fetchMetaMedia(instance: any, message: any): Promise<{
-  typeMessage: 'imageMessage' | 'voiceMessage' | 'audioMessage' | 'documentMessage';
+  typeMessage: 'imageMessage' | 'voiceMessage' | 'audioMessage' | 'documentMessage' | 'videoMessage';
   downloadUrl: string;
   mimeType: string;
   fileName: string;
@@ -66,11 +67,12 @@ async function fetchMetaMedia(instance: any, message: any): Promise<{
     throw new Error('Meta media download failed or exceeded 16 MB');
   }
   const mimeType = String(metadata.data?.mime_type || response.headers['content-type'] || '').split(';')[0].toLowerCase();
-  const typeMap: Record<string, { typeMessage: 'imageMessage' | 'voiceMessage' | 'audioMessage' | 'documentMessage'; extension: string }> = {
+  const typeMap: Record<string, { typeMessage: 'imageMessage' | 'voiceMessage' | 'audioMessage' | 'documentMessage' | 'videoMessage'; extension: string }> = {
     image: { typeMessage: 'imageMessage', extension: mimeType.includes('png') ? 'png' : 'jpg' },
     voice: { typeMessage: 'voiceMessage', extension: mimeType.includes('ogg') ? 'ogg' : 'opus' },
     audio: { typeMessage: 'audioMessage', extension: mimeType.includes('mpeg') ? 'mp3' : 'ogg' },
     document: { typeMessage: 'documentMessage', extension: mimeType.includes('pdf') ? 'pdf' : 'bin' },
+    video: { typeMessage: 'videoMessage', extension: 'mp4' },
   };
   const mapped = typeMap[message.type];
   if (!mapped) throw new Error('Unsupported Meta media type');
@@ -82,7 +84,8 @@ async function fetchMetaMedia(instance: any, message: any): Promise<{
     buffer,
     mimeType || 'application/octet-stream'
   );
-  return { ...mapped, downloadUrl: stored.url, mimeType, fileName, caption: String(media?.caption || '').slice(0, 1024) || undefined };
+  const caption = String(media?.caption || '').trim().slice(0, 1024) || undefined;
+  return { ...mapped, downloadUrl: stored.url, mimeType, fileName, caption };
 }
 
 async function findMetaInstance(phoneNumberId: string): Promise<any | null> {
@@ -98,6 +101,25 @@ async function findMetaInstance(phoneNumberId: string): Promise<any | null> {
   return row ? (await getWhatsAppInstanceById(Number(row.id))) || null : null;
 }
 
+async function isInboundEventAlreadyQueued(
+  merchantId: number,
+  phoneNumberId: string,
+  providerMessageId: string,
+): Promise<boolean> {
+  try {
+    const pool = await getPool();
+    if (!pool) return false;
+    const eventKey = inboundEventKey(merchantId, 'meta_cloud', phoneNumberId, providerMessageId);
+    const [rows] = await pool.execute(
+      'SELECT id FROM whatsapp_inbound_jobs WHERE event_key = ? LIMIT 1',
+      [eventKey],
+    );
+    return Array.isArray(rows) && (rows as any[]).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function handleMetaCloudWebhook(req: RequestWithRawBody, res: Response) {
   const rawBody = req.rawBody;
   const appSecret = process.env.META_APP_SECRET || '';
@@ -109,6 +131,8 @@ export async function handleMetaCloudWebhook(req: RequestWithRawBody, res: Respo
     return res.status(400).json({ error: 'Invalid WhatsApp webhook payload' });
   }
 
+  let hasFailedMessage = false;
+
   for (const entry of req.body.entry.slice(0, 100)) {
     for (const change of Array.isArray(entry?.changes) ? entry.changes.slice(0, 100) : []) {
       const value = change?.value;
@@ -117,78 +141,115 @@ export async function handleMetaCloudWebhook(req: RequestWithRawBody, res: Respo
       const instance = await findMetaInstance(phoneNumberId);
       if (!instance) continue;
 
+      const widPhone = String(instance.phoneNumber || '').replace(/\D/g, '') || phoneNumberId;
+
       for (const status of Array.isArray(value?.statuses) ? value.statuses.slice(0, 500) : []) {
         const normalized = status?.status === 'delivered' || status?.status === 'read' || status?.status === 'sent'
           ? status.status
           : status?.status === 'failed' ? 'failed' : null;
         if (normalized && status?.id) {
-          await updateWhatsAppDeliveryStatus({
-            provider: 'meta_cloud',
-            providerAccount: phoneNumberId,
-            providerMessageId: String(status.id),
-            status: normalized,
-            errorCode: status?.errors?.[0]?.code ? String(status.errors[0].code) : undefined,
-          });
+          try {
+            await updateWhatsAppDeliveryStatus({
+              provider: 'meta_cloud',
+              providerAccount: phoneNumberId,
+              providerMessageId: String(status.id),
+              status: normalized,
+              errorCode: status?.errors?.[0]?.code ? String(status.errors[0].code) : undefined,
+            });
+          } catch (statusErr) {
+            console.warn('[MetaWebhook] Failed to record delivery status:', {
+              merchantId: instance.merchantId,
+              error: statusErr instanceof Error ? statusErr.message : 'unknown_error',
+            });
+          }
         }
       }
 
       for (const message of Array.isArray(value?.messages) ? value.messages.slice(0, 100) : []) {
         const providerMessageId = String(message?.id || '');
         const customerPhone = String(message?.from || '').replace(/\D/g, '');
-        const text = extractMetaMessageText(message);
         if (!providerMessageId || !customerPhone) continue;
-        let messageData: any;
-        if (text) {
-          messageData = {
-            typeMessage: 'textMessage',
-            textMessageData: { textMessage: text },
-          };
-        } else if (['image', 'voice', 'audio', 'document'].includes(message?.type)) {
-          const media = await fetchMetaMedia(instance, message);
-          messageData = {
-            typeMessage: media.typeMessage,
-            fileMessageData: {
+
+        try {
+          if (await isInboundEventAlreadyQueued(Number(instance.merchantId), phoneNumberId, providerMessageId)) {
+            continue;
+          }
+
+          const text = extractMetaMessageText(message);
+          let messageData: any;
+          if (text) {
+            messageData = {
+              typeMessage: 'textMessage',
+              textMessageData: { textMessage: text },
+            };
+          } else if (['image', 'voice', 'audio', 'document', 'video'].includes(message?.type)) {
+            const media = await fetchMetaMedia(instance, message);
+            messageData = {
+              typeMessage: media.typeMessage,
+              fileMessageData: {
+                downloadUrl: media.downloadUrl,
+                mimeType: media.mimeType,
+                fileName: media.fileName,
+                ...(media.caption ? { caption: media.caption } : {}),
+              },
               downloadUrl: media.downloadUrl,
-              mimeType: media.mimeType,
+              ...(media.caption ? { caption: media.caption } : {}),
               fileName: media.fileName,
-              caption: media.caption,
+            };
+          } else {
+            continue;
+          }
+
+          const senderName = String(value?.contacts?.find((item: any) => item?.wa_id === message.from)?.profile?.name || '').slice(0, 255);
+          const result = await acceptWhatsAppEvent({
+            typeWebhook: 'incomingMessageReceived',
+            instanceData: {
+              idInstance: phoneNumberId,
+              wid: `${widPhone}@c.us`,
+              typeInstance: 'whatsapp',
             },
-            downloadUrl: media.downloadUrl,
-            caption: media.caption,
-            fileName: media.fileName,
-          };
-        } else {
-          continue;
+            timestamp: Number(message.timestamp || Math.floor(Date.now() / 1000)),
+            idMessage: providerMessageId,
+            sourceProvider: 'meta_cloud',
+            sourceMessageType: message.type === 'button' || message.type === 'interactive' ? 'interactive' : 'text',
+            senderData: {
+              chatId: `${customerPhone}@c.us`,
+              sender: `${customerPhone}@c.us`,
+              senderName,
+              chatName: senderName,
+            },
+            messageData,
+          }, 'meta', Number(instance.merchantId));
+
+          if (!result.success) {
+            hasFailedMessage = true;
+            console.warn('[MetaWebhook] Inbound event rejected by ingress:', {
+              merchantId: instance.merchantId,
+              providerMessageId,
+            });
+            continue;
+          }
+
+          await recordInboundWhatsAppReceipt({
+            merchantId: Number(instance.merchantId),
+            instanceRecordId: Number(instance.id),
+            provider: 'meta_cloud',
+            providerMessageId,
+          });
+        } catch (msgErr) {
+          hasFailedMessage = true;
+          console.error('[MetaWebhook] Failed to process inbound message in batch:', {
+            merchantId: instance.merchantId,
+            providerMessageId,
+            error: msgErr instanceof Error ? msgErr.message : 'unknown_error',
+          });
         }
-        const senderName = String(value?.contacts?.find((item: any) => item?.wa_id === message.from)?.profile?.name || '').slice(0, 255);
-        const result = await acceptWhatsAppEvent({
-          typeWebhook: 'incomingMessageReceived',
-          instanceData: {
-            idInstance: phoneNumberId,
-            wid: `${phoneNumberId}@c.us`,
-            typeInstance: 'whatsapp',
-          },
-          timestamp: Number(message.timestamp || Math.floor(Date.now() / 1000)),
-          idMessage: providerMessageId,
-          sourceProvider: 'meta_cloud',
-          sourceMessageType: message.type === 'button' || message.type === 'interactive' ? 'interactive' : 'text',
-          senderData: {
-            chatId: `${customerPhone}@c.us`,
-            sender: `${customerPhone}@c.us`,
-            senderName,
-            chatName: senderName,
-          },
-          messageData,
-        }, 'meta', Number(instance.merchantId));
-        if (!result.success) return res.status(503).json({ error: 'Message processing failed' });
-        await recordInboundWhatsAppReceipt({
-          merchantId: Number(instance.merchantId),
-          instanceRecordId: Number(instance.id),
-          provider: 'meta_cloud',
-          providerMessageId,
-        });
       }
     }
+  }
+
+  if (hasFailedMessage) {
+    return res.status(503).json({ error: 'Message processing failed' });
   }
   return res.status(200).json({ received: true });
 }

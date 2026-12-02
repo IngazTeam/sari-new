@@ -17,6 +17,7 @@ export interface NormalizedExternalProduct {
   descriptionAr: string | null;
   price: number;
   priceUnit: 'minor' | 'unverified';
+  priceUnitWarning?: 'unverified';
   currency: 'SAR' | 'USD';
   category: string | null;
   imageUrl: string | null;
@@ -128,6 +129,14 @@ export function normalizeExternalProductBatch(
     // Older clients did not declare units. Preserve their data without inventing
     // a payable price; a verified resync must explicitly declare the contract.
     if (product.priceUnit !== undefined && !['major', 'minor'].includes(String(product.priceUnit))) throw new ProductSyncValidationError();
+    const hasVerifiedPriceUnit = product.priceUnit === 'major' || product.priceUnit === 'minor';
+    if (!hasVerifiedPriceUnit && source === 'byaan') {
+      console.warn('[ProductSync] Price unit unverified', {
+        source,
+        externalId: `${prefix}${rawId}`,
+        priceUnitWarning: 'unverified',
+      });
+    }
     let price: number | null;
     try {
       price = product.priceUnit === 'major'
@@ -171,6 +180,7 @@ export function normalizeExternalProductBatch(
       descriptionAr: optionalText(product.descriptionAr, 2_000),
       price,
       priceUnit: product.priceUnit === undefined ? 'unverified' : 'minor',
+      ...(!hasVerifiedPriceUnit && source === 'byaan' ? { priceUnitWarning: 'unverified' as const } : {}),
       currency: rawCurrency,
       category: optionalText(product.category, 100),
       imageUrl: optionalHttpUrl(product.imageUrl),

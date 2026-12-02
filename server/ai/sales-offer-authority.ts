@@ -58,7 +58,10 @@ export async function withSalesOfferAuthority<T>(
       ...input,
       customerPhone: conversations[0].customerPhone,
     });
-    if (!asksAboutDiscount(source.content) || isSalesRefusal(source.content))
+    const round3PriceQualified =
+      (input as { objection?: string | null; objectionRound?: number }).objection === "price" &&
+      ((input as { objectionRound?: number }).objectionRound ?? 0) >= 3;
+    if ((!asksAboutDiscount(source.content) && !round3PriceQualified) || isSalesRefusal(source.content))
       throw new Error("Sales offer source does not request an incentive");
     await connection.execute(
       `INSERT INTO sales_offer_limits (merchant_id,customer_phone) VALUES (?,?)

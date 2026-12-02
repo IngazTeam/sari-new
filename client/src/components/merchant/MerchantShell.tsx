@@ -55,10 +55,14 @@ import { EmergencyPhoneButton } from "@/components/EmergencyPhoneButton";
 import { SubscriptionBadge } from "@/components/SubscriptionBadge";
 import { useIntegration } from "@/hooks/useIntegration";
 import {
+  matchesBusinessType,
   merchantSections,
   merchantSectionForPath,
   merchantToolForPath,
   navigableMerchantTools,
+  normalizeBusinessType,
+  sectionPathForBusinessType,
+  sectionTabsForBusinessType,
 } from "./navigation";
 import "@/styles/merchant-workspace.css";
 import "@/styles/merchant-mobile.css";
@@ -89,6 +93,7 @@ export default function MerchantShell({ children }: { children: ReactNode }) {
   const { data: merchant } = trpc.merchants.getCurrent.useQuery(undefined, {
     staleTime: 30_000,
   });
+  const businessType = normalizeBusinessType(merchant?.businessType);
   const section = merchantSectionForPath(location);
   const tool = merchantToolForPath(location);
   const { source, term } = useIntegration();
@@ -153,7 +158,7 @@ export default function MerchantShell({ children }: { children: ReactNode }) {
           {merchantSections.slice(0, 8).map(item => (
             <Link
               key={item.id}
-              href={item.path}
+              href={sectionPathForBusinessType(item, businessType)}
               className="mw-nav-link"
               aria-current={section?.id === item.id ? "page" : undefined}
               onClick={() => setMobileOpen(false)}
@@ -203,11 +208,14 @@ export default function MerchantShell({ children }: { children: ReactNode }) {
       </div>
     </>
   );
+  const visibleToolsTotal = navigableMerchantTools.filter(item =>
+    matchesBusinessType(item.businessScope, businessType)
+  ).length;
   const searchResults = searchMerchantTools(
     { query, section: "all" },
     (path, language) => `${translatedTool(path, language)} ${toolLabel(path)}`,
     sectionLabel
-  );
+  ).filter(item => matchesBusinessType(item.businessScope, businessType));
   return (
     <div className="merchant-workspace mw-shell" dir={direction}>
       <a
@@ -347,19 +355,21 @@ export default function MerchantShell({ children }: { children: ReactNode }) {
               section: sectionLabel(section.id),
             })}
           >
-            {section.tabs.map(path => (
-              <Link
-                key={path}
-                href={path}
-                aria-current={
-                  location === path || location.startsWith(path + "/")
-                    ? "page"
-                    : undefined
-                }
-              >
-                {toolLabel(path)}
-              </Link>
-            ))}
+            {sectionTabsForBusinessType(section.tabs, businessType, location).map(
+              path => (
+                <Link
+                  key={path}
+                  href={path}
+                  aria-current={
+                    location === path || location.startsWith(path + "/")
+                      ? "page"
+                      : undefined
+                  }
+                >
+                  {toolLabel(path)}
+                </Link>
+              )
+            )}
             <Link href={`/merchant/tools?section=${section.id}`}>
               {t("merchantShellUx.more")}
               <Grid2X2 aria-hidden="true" />
@@ -398,7 +408,7 @@ export default function MerchantShell({ children }: { children: ReactNode }) {
         {merchantSections.slice(0, 3).map(item => (
           <Link
             key={item.id}
-            href={item.path}
+            href={sectionPathForBusinessType(item, businessType)}
             aria-current={section?.id === item.id ? "page" : undefined}
           >
             <item.icon aria-hidden="true" />
@@ -474,7 +484,7 @@ export default function MerchantShell({ children }: { children: ReactNode }) {
           >
             {t("merchantToolsUx.results", {
               shown: searchResults.length,
-              total: navigableMerchantTools.length,
+              total: visibleToolsTotal,
             })}
           </p>
           {query && (

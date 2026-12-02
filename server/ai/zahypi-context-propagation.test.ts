@@ -83,9 +83,9 @@ describe("ZahyPi tenant propagation", () => {
     expect(suggestions).toMatch(/generateCustomConversationReply\(ctx\.merchantId,ctx\.user\.id,input\.conversationId/);
     expect(suggestions).toMatch(/improveConversationReply\(ctx\.merchantId,input\)/);
     const drafting = readFileSync(new URL('../reply-suggestions.ts', import.meta.url), 'utf8');
-    expect(drafting).toMatch(/invokeLLM\(\{merchantId,taskType,/);
+    expect(drafting.match(/invokeLLM\(\{merchantId,taskType:/g)).toHaveLength(3);
     for (const task of ['suggestions', 'custom', 'improve']) {
-      expect(drafting).toContain(`complete(merchantId,'sari.reply.${task}'`);
+      expect(drafting).toContain(`invokeLLM({merchantId,taskType:'sari.reply.${task}'`);
     }
 
     const brain = readFileSync(new URL("../routers-sari-brain.ts", import.meta.url), "utf8");

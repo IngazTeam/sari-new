@@ -7,6 +7,7 @@ import { privacyHashExact } from "./accounts/privacy-hash";
 import { hashSessionId, isSessionId } from "./_core/session-security";
 import { hasPermission, type MerchantRole } from "./_core/permissions";
 import { buildPublicUrl } from "./utils/public-url";
+import { decryptSecret, encryptSecret } from "./security/secrets";
 
 export const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar";
 export class CalendarOAuthError extends Error {
@@ -115,14 +116,18 @@ async function source(c: PoolConnection, merchantId: number) {
   const [configs] = await c.execute<any[]>(
     "SELECT id,clientId,clientSecret,is_enabled FROM google_oauth_settings ORDER BY id LIMIT 2 FOR SHARE"
   );
-  const config = configs[0];
+  const rawConfig = configs[0];
   if (
     configs.length !== 1 ||
-    Number(config.is_enabled) !== 1 ||
-    !config.clientId ||
-    !config.clientSecret
+    Number(rawConfig.is_enabled) !== 1 ||
+    !rawConfig.clientId ||
+    !rawConfig.clientSecret
   )
     throw new CalendarOAuthError("configuration");
+  const config = {
+    ...rawConfig,
+    clientSecret: decryptSecret(rawConfig.clientSecret),
+  };
   const redirectUri = buildPublicUrl(
     "/api/auth/oauth/google/calendar/callback"
   );
@@ -317,7 +322,7 @@ export async function completeCalendarOAuth(
       [digest(input.state), input.userId, sessionHash(input)]
     );
     if (states.length !== 1) throw new CalendarOAuthError("invalid_state");
-    const json = JSON.stringify(credentials);
+    const json = encryptSecret(JSON.stringify(credentials));
     // Keep prior appointment bindings as history; a new account starts with its own primary calendar.
     if (current.integration)
       await c.execute(

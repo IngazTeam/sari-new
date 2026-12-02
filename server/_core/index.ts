@@ -591,12 +591,29 @@ async function startServer() {
         }
       });
 
-      // Start WhatsApp message polling for all connected merchants
-      // This is used for free Green API accounts that don't support webhooks
-      setTimeout(async () => {
-        console.log('[Polling] Initializing WhatsApp message polling...');
-        await startAllPolling();
-      }, 5000); // Wait 5 seconds for server to fully initialize
+      // Green API Partner API orphan-instance cleanup (hourly when Partner API is configured)
+      cron.schedule('15 * * * *', async () => {
+        try {
+          const { isGreenPartnerConfigured, cleanupExpiredPendingPartnerInstances } = await import('../channels/whatsapp/green-partner');
+          if (isGreenPartnerConfigured()) {
+            const summary = await cleanupExpiredPendingPartnerInstances(3);
+            if (summary.deleted > 0) {
+              console.log('[Cron] Reclaimed expired pending Green API partner instances', summary);
+            }
+          }
+        } catch (error) {
+          logError('[Cron] Green API partner cleanup failed', error);
+        }
+      });
+
+      // Start WhatsApp message polling only when explicitly enabled
+      // (webhooks are primary in production)
+      if (process.env.SARI_ENABLE_GREEN_POLLING === 'true') {
+        setTimeout(async () => {
+          console.log('[Polling] Initializing WhatsApp message polling...');
+          await startAllPolling();
+        }, 5000); // Wait 5 seconds for server to fully initialize
+      }
 
     } else {
       console.log(`[Cluster] Worker ${process.env.NODE_APP_INSTANCE} — skipping cron jobs (handled by primary)`);

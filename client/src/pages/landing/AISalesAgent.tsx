@@ -24,12 +24,12 @@ const schemaData = {
       "applicationCategory": "BusinessApplication",
       "operatingSystem": "Web",
       "url": `${BASE}/ai-whatsapp-sales-agent`,
-      "description": "موظف مبيعات ذكي يعمل على واتساب بالذكاء الاصطناعي. يرد على العملاء، يعالج الطلبات، ويحول المحادثات إلى مبيعات 24/7.",
+      "description": "مساعد مبيعات ذكي يعمل على واتساب بالذكاء الاصطناعي. يرد على العملاء من معرفة متجرك، يساعد في الطلبات، ويحوّل المحادثات للبشر عند الحاجة.",
     },
     {
       "@type": "FAQPage",
       "mainEntity": [
-        { "@type": "Question", "name": "ما هو موظف المبيعات الذكي من ساري؟", "acceptedAnswer": { "@type": "Answer", "text": "ساري هو وكيل مبيعات يعمل بالذكاء الاصطناعي على واتساب. يرد على العملاء بلغة طبيعية، يفهم احتياجاتهم، يعرض المنتجات المناسبة، ويكمل عملية البيع تلقائياً بدون تدخل بشري." }},
+        { "@type": "Question", "name": "ما هو موظف المبيعات الذكي من ساري؟", "acceptedAnswer": { "@type": "Answer", "text": "ساري هو مساعد مبيعات يعمل بالذكاء الاصطناعي على واتساب. يرد على العملاء بلغة طبيعية من معرفة متجرك، يفهم احتياجاتهم، يعرض المنتجات المناسبة، ويساعد في مسار الطلب والدفع وفق إعدادات ومراجعة المتجر." }},
         { "@type": "Question", "name": "هل يدعم ساري اللهجة السعودية؟", "acceptedAnswer": { "@type": "Answer", "text": "نعم، ساري مصمم خصيصاً للسوق السعودي ويتحدث باللهجة السعودية بطلاقة. كما يدعم الفصحى والإنجليزية." }},
         { "@type": "Question", "name": "كم يكلف ساري؟", "acceptedAnswer": { "@type": "Answer", "text": "تبدأ الحسابات بفترة تجريبية مدتها 7 أيام، ثم تُعرض الباقات وحدودها وأسعارها الحالية في صفحة التسعير." }},
         { "@type": "Question", "name": "هل يتكامل ساري مع سلة وزد؟", "acceptedAnswer": { "@type": "Answer", "text": "نعم، ساري يتكامل مباشرة مع سلة وزد وووكومرس. يسحب منتجاتك تلقائياً ويستخدمها في المحادثات مع العملاء." }},
@@ -55,19 +55,19 @@ export default function AISalesAgent() {
     ? 'موظف مبيعات واتساب بالذكاء الاصطناعي | ساري AI'
     : 'AI WhatsApp Sales Agent | Sari AI';
   const desc = isAr
-    ? 'ساري موظف مبيعات ذكي يعمل على واتساب 24/7. يرد على العملاء، يعالج الطلبات، يستعيد السلات المتروكة، ويحول المحادثات إلى مبيعات فعلية بالذكاء الاصطناعي.'
-    : 'Sari is an AI-powered WhatsApp sales agent that works 24/7. Responds to customers, processes orders, recovers abandoned carts, and converts conversations into actual sales.';
+    ? 'ساري مساعد مبيعات ذكي يعمل على واتساب. يرد على العملاء من معرفة متجرك، يساعد في الطلبات والسلات المتروكة وفق إعدادات المتجر، ويتيح التحويل للفريق البشري.'
+    : 'Sari is an AI-powered WhatsApp sales assistant. It answers from your store knowledge, assists with orders and cart follow-ups per merchant configuration, and supports human handoff.';
 
   const features = [
-    { icon: Bot, ar: 'رد ذكي بالذكاء الاصطناعي', en: 'AI-Powered Smart Replies', arDesc: 'يفهم سياق المحادثة ويرد بلغة طبيعية كأنه موظف حقيقي', enDesc: 'Understands conversation context and responds naturally like a real employee' },
-    { icon: ShoppingCart, ar: 'معالجة الطلبات تلقائياً', en: 'Automatic Order Processing', arDesc: 'يستقبل الطلبات ويعالجها ويرسل روابط الدفع بدون تدخل', enDesc: 'Receives, processes orders and sends payment links without intervention' },
-    { icon: Repeat, ar: 'استعادة السلات المتروكة', en: 'Abandoned Cart Recovery', arDesc: 'يتابع العملاء الذين لم يكملوا الشراء ويقنعهم بالعودة', enDesc: 'Follows up with customers who didn\'t complete purchase and persuades them to return' },
+    { icon: Bot, ar: 'رد ذكي بالذكاء الاصطناعي', en: 'AI-Powered Smart Replies', arDesc: 'يفهم سياق المحادثة ويرد بلغة طبيعية من معرفة متجرك المعتمدة', enDesc: 'Understands conversation context and responds naturally from your verified store knowledge' },
+    { icon: ShoppingCart, ar: 'تنظيم مسار الطلبات', en: 'Structured Order Assistance', arDesc: 'يجمع تفاصيل الطلب ويجهّز ملخصه وروابط الدفع وفق إعدادات ومراجعة التاجر', enDesc: 'Collects order details and prepares summaries and payment links per merchant setup and review' },
+    { icon: Repeat, ar: 'استعادة السلات المتروكة', en: 'Abandoned Cart Recovery', arDesc: 'يساعد في متابعة السلات المتروكة وفق موافقة العميل وإعدادات المتجر', enDesc: 'Helps follow up on abandoned carts subject to customer consent and merchant settings' },
     { icon: Mic, ar: 'فهم الرسائل الصوتية', en: 'Voice Message Understanding', arDesc: 'يستمع للرسائل الصوتية ويحولها لنص ويرد عليها بذكاء', enDesc: 'Listens to voice messages, converts to text, and responds intelligently' },
-    { icon: Target, ar: 'توصيات منتجات ذكية', en: 'Smart Product Recommendations', arDesc: 'يقترح المنتجات المناسبة بناءً على احتياج كل عميل', enDesc: 'Suggests suitable products based on each customer\'s needs' },
+    { icon: Target, ar: 'توصيات منتجات ذكية', en: 'Smart Product Recommendations', arDesc: 'يقترح المنتجات المناسبة بناءً على احتياج كل عميل وكتالوجك الحقيقي', enDesc: 'Suggests suitable products based on each customer\'s needs and your live catalog' },
     { icon: Globe, ar: 'يتحدث باللهجة السعودية', en: 'Speaks Saudi Dialect', arDesc: 'مصمم خصيصاً للسوق السعودي ويفهم اللهجات المحلية', enDesc: 'Specifically designed for the Saudi market and understands local dialects' },
-    { icon: DollarSign, ar: 'روابط دفع فورية', en: 'Instant Payment Links', arDesc: 'يرسل روابط دفع آمنة للعميل مباشرة في المحادثة', enDesc: 'Sends secure payment links to customers directly in the chat' },
+    { icon: DollarSign, ar: 'روابط دفع Tap بعد التحقق', en: 'Verified Tap Payment Links', arDesc: 'يُصدر روابط دفع آمنة عبر Tap بعد تفعيل وتوثيق إعدادات التاجر', enDesc: 'Issues secure Tap payment links once merchant gateway credentials are verified' },
     { icon: BarChart3, ar: 'تحليلات وتقارير متقدمة', en: 'Advanced Analytics & Reports', arDesc: 'تقارير مفصلة عن المبيعات والمحادثات وأداء الوكيل', enDesc: 'Detailed reports on sales, conversations, and agent performance' },
-    { icon: Clock, ar: 'يعمل 24/7 بدون توقف', en: 'Works 24/7 Non-Stop', arDesc: 'لا إجازات ولا تأخير — موظف لا ينام أبداً', enDesc: 'No holidays, no delays — an employee that never sleeps' },
+    { icon: Clock, ar: 'مساعد آلي متاح خارج ساعات العمل', en: 'Automated Replies Outside Business Hours', arDesc: 'ردود آلية عند سلامة القناة والخدمة، مع توفر الدعم البشري خلال أيام العمل في السعودية', enDesc: 'Automated replies while the channel and service are healthy, with human support during Saudi business days' },
   ];
 
   const stats = [
@@ -212,7 +212,7 @@ export default function AISalesAgent() {
               { n: '1', ar: 'اربط واتسابك', en: 'Connect WhatsApp', arD: 'اربط رقم واتساب بزنس وفق خطوات الإعداد والتحقق', enD: 'Connect your WhatsApp Business number through the setup and verification flow' },
               { n: '2', ar: 'أضف منتجاتك', en: 'Add Products', arD: 'ارفع كتالوج منتجاتك يدوياً أو اربط متجرك (سلة/زد/ووكومرس)', enD: 'Upload your product catalog manually or connect your store (Salla/Zid/WooCommerce)' },
               { n: '3', ar: 'خصّص شخصية ساري', en: 'Customize Personality', arD: 'اختر اسم وشخصية ونبرة حديث الوكيل لتتناسب مع علامتك التجارية', enD: 'Choose agent name, personality, and tone to match your brand' },
-              { n: '4', ar: 'ساري يبدأ البيع!', en: 'Sari Starts Selling!', arD: 'يستقبل المحادثات ويحولها إلى طلبات ومدفوعات تلقائياً', enD: 'Receives conversations and converts them to orders and payments automatically' },
+              { n: '4', ar: 'ساري يبدأ المساعدة في البيع!', en: 'Sari Starts Assisting Sales!', arD: 'يستقبل المحادثات ويجيب من معرفة متجرك ويساعد في تجهيز الطلبات والدفع وفق إعداداتك', enD: 'Receives conversations, answers from your store knowledge, and assists with orders and payments per your setup' },
             ].map((s, i) => (
               <div key={i} className="flex gap-6 items-start">
                 <div className="w-14 h-14 rounded-full bg-emerald-600 text-white flex items-center justify-center text-xl font-bold flex-shrink-0">
@@ -259,8 +259,7 @@ export default function AISalesAgent() {
             {isAr ? 'أسئلة شائعة' : 'Frequently Asked Questions'}
           </h2>
           <div className="space-y-4">
-            // @ts-ignore
-            {schemaData["@graph"][1].mainEntity.map((q: any, i: number) => (
+            {(schemaData["@graph"][1] as any).mainEntity.map((q: any, i: number) => (
               <Card key={i} className="border">
                 <CardContent className="p-6">
                   <h3 className="font-bold mb-2">{q.name}</h3>

@@ -6,12 +6,29 @@ import {
   getSubscriptionPlanById,
   getWhatsAppInstancesByMerchantId,
 } from '../db';
+import { TRIAL_USAGE_LIMITS } from '../../shared/subscription-usage';
 
 function verifiedCount(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'تعذر التحقق من حدود الاشتراك' });
   }
   return value;
+}
+
+async function resolveSubscriptionLimits(subscription: {
+  planId?: number | null;
+  status?: string | null;
+}): Promise<{ maxCustomers: number; maxWhatsAppNumbers: number } | null> {
+  if (subscription.status === 'trial' && !subscription.planId) {
+    return {
+      maxCustomers: TRIAL_USAGE_LIMITS.maxCustomers,
+      maxWhatsAppNumbers: TRIAL_USAGE_LIMITS.maxWhatsAppNumbers,
+    };
+  }
+  if (!subscription.planId) {
+    return null;
+  }
+  return (await getSubscriptionPlanById(subscription.planId)) ?? null;
 }
 
 /**
@@ -31,9 +48,8 @@ export async function checkCustomerLimit(merchantId: number, customerPhone?: str
     });
   }
 
-  // Get subscription plan details
-  // @ts-ignore
-  const plan = await getSubscriptionPlanById(subscription.planId);
+  // Get subscription plan details (with planless trial fallback)
+  const plan = await resolveSubscriptionLimits(subscription);
   
   if (!plan) {
     throw new TRPCError({
@@ -80,9 +96,8 @@ export async function checkWhatsAppNumberLimit(merchantId: number): Promise<bool
     });
   }
 
-  // Get subscription plan details
-  // @ts-ignore
-  const plan = await getSubscriptionPlanById(subscription.planId);
+  // Get subscription plan details (with planless trial fallback)
+  const plan = await resolveSubscriptionLimits(subscription);
   
   if (!plan) {
     throw new TRPCError({
@@ -123,8 +138,7 @@ export async function getRemainingCustomerSlots(merchantId: number): Promise<{
     return { current: 0, max: 0, remaining: 0, percentage: 0 };
   }
 
-  // @ts-ignore
-  const plan = await getSubscriptionPlanById(subscription.planId);
+  const plan = await resolveSubscriptionLimits(subscription);
   
   if (!plan) {
     return { current: 0, max: 0, remaining: 0, percentage: 0 };

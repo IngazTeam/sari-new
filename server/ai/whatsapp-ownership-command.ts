@@ -32,7 +32,7 @@ const inputSchema = z
   .object({
     merchantId: z.number().int().positive().safe(),
     instanceRecordId: z.number().int().positive().safe(),
-    customerPhone: z.string().regex(/^\d{7,15}$/),
+    customerPhone: z.string().regex(/^(?:\d{7,15}|\d{5,30}@lid)$/),
     messageId: z.string().regex(/^[^\s<>\x00-\x1f]{1,255}$/),
     text: z.string().min(1).max(100),
   })
@@ -56,8 +56,8 @@ export async function applyWhatsAppOwnershipCommand(
     );
     if (instances.length !== 1) throw Error("Command instance unavailable");
     const [conversations] = await connection.execute<any[]>(
-      "SELECT id,handoff_version FROM conversations WHERE merchantId=? AND customerPhone=? FOR UPDATE",
-      [input.merchantId, input.customerPhone]
+      "SELECT id,handoff_version FROM conversations WHERE merchantId=? AND (customerPhone=? OR customer_lid=?) FOR UPDATE",
+      [input.merchantId, input.customerPhone, input.customerPhone]
     );
     if (conversations.length !== 1)
       throw Error("Command conversation unavailable");

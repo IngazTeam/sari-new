@@ -668,8 +668,8 @@
         "description": "Automatic reminders for customers who didn't complete their orders to increase conversion rate"
       },
       "invoices": {
-        "title": "WhatsApp Invoices",
-        "description": "Send professional invoices directly via WhatsApp with payment link"
+        "title": "Order Summaries & Payment Links",
+        "description": "Send order summaries and secure payment links directly via WhatsApp"
       },
       "tracking": {
         "title": "Order Tracking",
@@ -692,8 +692,8 @@
         "description": "Convert inquiries to sales with higher conversion rate"
       },
       "available": {
-        "title": "Available 24/7",
-        "description": "Serve your customers anytime even outside business hours"
+        "title": "AI Assistant Available 24/7",
+        "description": "The AI assistant replies to customers 24/7, with human support during Saudi business hours"
       },
       "secure": {
         "title": "Safe & Reliable",
@@ -751,7 +751,7 @@
       "merchants": "Active Merchants",
       "conversations": "Monthly Conversations",
       "satisfaction": "Customer Satisfaction",
-      "support": "24/7 Support"
+      "support": "Business-Hours Support"
     },
     "pilotEvidence": {
       "title": "What the beta has proved so far",
@@ -2759,7 +2759,7 @@
     "text16": "Included Features:",
     "text17": "• {plan.conversationLimit} monthly conversations",
     "text18": "• {plan.voiceMessageLimit === -1 ? 'Unlimited voice messages' : `${plan.voiceMessageLimit} voice messages`}",
-    "text19": "• 24/7 technical support",
+    "text19": "• 24/7 AI assistant & Saudi business-hours support",
     "text20": "Payment Method",
     "text21": "Choose the gateway that suits you",
     "text22": "Recommended",
@@ -5195,7 +5195,7 @@
     "text35": "No complex DNS settings needed",
     "text36": "1,000 free messages monthly",
     "text37": "Real-time message status tracking",
-    "text38": "24/7 technical support available",
+    "text38": "24/7 AI assistant & Saudi business-hours support",
     "text39": "High delivery rate (99%+)",
     "text40": "SMTP2GO API settings saved successfully",
     "text41": "Test email sent successfully",
@@ -5312,7 +5312,14 @@
     "text21": "Arabic Name *",
     "text41": "Plan activated",
     "text42": "Create",
-    "text43": "Update"
+    "text43": "Update",
+    "conversationLimitLabel": "Monthly Conversation Limit *",
+    "messageLimitLabel": "Monthly Message Limit (-1 = unlimited) *",
+    "voiceMessageLimitLabel": "Voice Message Limit (-1 = unlimited) *",
+    "conversationLimitCard": "Monthly Conversations",
+    "messageLimitCard": "Monthly Messages",
+    "voiceMessageLimitCard": "Voice Messages",
+    "unlimited": "Unlimited"
   },
   "adminSubscriptionReportsPage": {
     "text0": "Subscription Reports",
@@ -7778,7 +7785,7 @@
     "auto_11": "تقليل التكاليف",
     "auto_12": "خفض تكاليف التشغيل والدعم البشري عن طريق الذكاء الاصطناعي.",
     "auto_13": "ارتقِ بمستوى خدمة عملائك",
-    "auto_14": "دعم سريع، موثوق، ومتوفر 24/7 لراحة عملائك.",
+    "auto_14": "AI assistant works 24/7 for your customers, with human support during Saudi business hours.",
     "auto_15": "جرب الآن",
     "auto_16": "استكشف الباقات",
     "auto_17": "رضا العملاء",
@@ -12149,7 +12156,9 @@
     "resultsLabel": "Matching tools",
     "unknownSection": "The section in this link is unknown. Showing all sections.",
     "emptyTitle": "No matching tools",
-    "emptyHelp": "Try another word or clear the filters to see all tools."
+    "emptyHelp": "Try another word or clear the filters to see all tools.",
+    "showAllTools": "Show all tools",
+    "showRelevantTools": "Show my business tools only"
   },
   "merchantNavigationUx": {
     "tools": {
@@ -12413,6 +12422,25 @@
     "newService": "Add a service",
     "newQuote": "Prepare a quote",
     "newCampaign": "Prepare a campaign",
+    "storeIntegrations": "Store integrations",
+    "paymentSettings": "Payment settings",
+    "manageBookings": "Manage bookings",
+    "viewCalendar": "View calendar",
+    "whatsappChannel": "WhatsApp Green API",
+    "servicesCatalog": "Review services and bookings",
+    "checklistTitle": "Launch readiness checklist",
+    "checklistSubtitle": "Complete these 4 steps to launch Sari with confidence",
+    "checklistProgress": "{{done}} of {{total}}",
+    "checklistComplete": "Ready to launch",
+    "checklistShow": "Show checklist",
+    "checklistHide": "Hide checklist",
+    "checklistStepCatalogStore": "Prepare products catalog",
+    "checklistStepCatalogServices": "Prepare services or courses",
+    "checklistStepWhatsapp": "Connect WhatsApp via Green API",
+    "checklistStepAutoReply": "Enable smart auto-reply",
+    "checklistStepTestSari": "Test Sari live before launch",
+    "checklistDone": "Completed",
+    "checklistPending": "Action needed",
     "sync": "Available sources and synchronization",
     "lastSync": "Last recorded sync time: {{date}}",
     "noSyncTime": "No reliable sync time available",

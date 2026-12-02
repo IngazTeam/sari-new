@@ -201,6 +201,7 @@ export async function runDailyAnalysis(merchantId: number): Promise<void> {
     playbook.lastDailyUpdate = new Date();
     await saveAnalysis(merchantId, 'daily', { schemaVersion: 1, measurement: 'descriptive_legacy_association',
       windowDays: { strategy: 7, hours: 30 }, strategyWeights: playbook.strategyWeights, goldenHours: playbook.goldenHours });
+    await refreshVerifiedOutcomesCache(merchantId).catch(() => {});
 
     console.log(`[Conductor] Daily analysis complete for merchant ${merchantId}: ${playbook.strategyWeights.length} strategies analyzed`);
   } catch (err) {
@@ -242,16 +243,114 @@ export async function runWeeklyAnalysis(merchantId: number): Promise<void> {
 }
 
 // ═══════════════════════════════════════════════════════════════
+// Verified Outcomes Cache & Queries (ai_purchase_outcomes, sampleSize >= 10)
+// ═══════════════════════════════════════════════════════════════
+
+const MIN_VERIFIED_SAMPLE_SIZE = 10;
+const OUTCOME_CACHE_TTL_MS = 15 * 60_000;
+const _verifiedStrategyCache = new Map<string, { strategy: string | null; expiresAt: number }>();
+const _verifiedPhrasesCache = new Map<number, { phrases: WinningPhrase[]; expiresAt: number }>();
+
+/**
+ * Query verified purchase outcomes joined with strategy metrics (`sampleSize >= 10`).
+ * Safely returns `null` when DB is unavailable or sample size < 10.
+ */
+export async function queryVerifiedBestStrategy(merchantId: number, intent: string): Promise<string | null> {
+  if (!Number.isSafeInteger(merchantId) || merchantId <= 0 || !intent) return null;
+  try {
+    const pool = await getPool();
+    if (!pool) return null;
+    const [rows] = await pool.execute<any[]>(
+      `SELECT m.strategy, COUNT(DISTINCT o.id) AS verified_count
+       FROM ai_purchase_outcomes o
+       JOIN sari_strategy_metrics m
+         ON m.merchant_id = o.merchant_id AND m.conversation_id = o.conversation_id
+       WHERE o.merchant_id = ?
+         AND o.outcome_type = 'purchase_completed'
+         AND o.schema_version = 1
+         AND o.created_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 30 DAY)
+       GROUP BY m.strategy
+       HAVING verified_count >= ?
+       ORDER BY verified_count DESC
+       LIMIT 1`,
+      [merchantId, MIN_VERIFIED_SAMPLE_SIZE]
+    );
+    const best = (rows || [])[0];
+    const strategy = best && Number(best.verified_count) >= MIN_VERIFIED_SAMPLE_SIZE && typeof best.strategy === 'string'
+      ? best.strategy
+      : null;
+    _verifiedStrategyCache.set(`${merchantId}:${intent}`, { strategy, expiresAt: Date.now() + OUTCOME_CACHE_TTL_MS });
+    return strategy;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Query verified winning phrases from conversations with confirmed `ai_purchase_outcomes` (`sampleSize >= 10`).
+ * Safely returns `[]` when DB is unavailable or sample size < 10.
+ */
+export async function queryVerifiedWinningPhrases(merchantId: number): Promise<WinningPhrase[]> {
+  if (!Number.isSafeInteger(merchantId) || merchantId <= 0) return [];
+  try {
+    const pool = await getPool();
+    if (!pool) return [];
+    const [rows] = await pool.execute<any[]>(
+      `SELECT m.strategy AS phrase,
+              COUNT(DISTINCT o.id) AS verified_count,
+              COUNT(DISTINCT m.conversation_id) AS total_convs
+       FROM sari_strategy_metrics m
+       LEFT JOIN ai_purchase_outcomes o
+         ON o.merchant_id = m.merchant_id
+         AND o.conversation_id = m.conversation_id
+         AND o.outcome_type = 'purchase_completed'
+         AND o.schema_version = 1
+       WHERE m.merchant_id = ?
+         AND m.created_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 30 DAY)
+       GROUP BY m.strategy
+       HAVING verified_count >= ?
+       ORDER BY (verified_count / GREATEST(total_convs, 1)) DESC, verified_count DESC
+       LIMIT 5`,
+      [merchantId, MIN_VERIFIED_SAMPLE_SIZE]
+    );
+    const phrases: WinningPhrase[] = (rows || [])
+      .filter((r: any) => Number(r.verified_count) >= MIN_VERIFIED_SAMPLE_SIZE && typeof r.phrase === 'string')
+      .map((r: any) => {
+        const sampleSize = Number(r.verified_count);
+        const total = Math.max(sampleSize, Number(r.total_convs || sampleSize));
+        return {
+          phrase: r.phrase,
+          conversionLift: Math.round((sampleSize / total) * 100),
+          sampleSize,
+        };
+      });
+    _verifiedPhrasesCache.set(merchantId, { phrases, expiresAt: Date.now() + OUTCOME_CACHE_TTL_MS });
+    return phrases;
+  } catch {
+    return [];
+  }
+}
+
+export async function refreshVerifiedOutcomesCache(merchantId: number): Promise<void> {
+  await Promise.all([
+    queryVerifiedBestStrategy(merchantId, 'objecting'),
+    queryVerifiedBestStrategy(merchantId, 'hesitating'),
+    queryVerifiedWinningPhrases(merchantId),
+  ]);
+}
+
+// ═══════════════════════════════════════════════════════════════
 // Public API — Called by Strategist
 // ═══════════════════════════════════════════════════════════════
 
 /**
- * Get the best strategy for an intent based on historical data.
- * Returns null if no data available (fall back to default logic).
+ * Get the best strategy for an intent based on verified `ai_purchase_outcomes` (`sampleSize >= 10`).
+ * Synchronous cache-backed accessor returning null if unverified or sample < 10.
  */
 export function getBestStrategy(merchantId: number, intent: string): string | null {
-  // Descriptive associations are never promoted to sales policy without an approved release.
-  return null;
+  const cached = _verifiedStrategyCache.get(`${merchantId}:${intent}`);
+  if (!cached || cached.expiresAt <= Date.now()) return null;
+  return cached.strategy;
 }
 
 /**
@@ -263,10 +362,12 @@ export function isGoldenHour(merchantId: number): boolean {
 }
 
 /**
- * Get winning phrases for prompt injection.
+ * Get winning phrases backed by verified `ai_purchase_outcomes` (`sampleSize >= 10`).
  */
 export function getWinningPhrases(merchantId: number): WinningPhrase[] {
-  return [];
+  const cached = _verifiedPhrasesCache.get(merchantId);
+  if (!cached || cached.expiresAt <= Date.now()) return [];
+  return cached.phrases;
 }
 
 // ═══════════════════════════════════════════════════════════════

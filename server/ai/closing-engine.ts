@@ -3,6 +3,7 @@
 
 import type { CustomerIntent, ConversationSession } from './session-context';
 import type { CustomerProfile } from '../db/customer-intelligence';
+import type { ConversationUnderstanding } from './conversation-understanding-context';
 import { isSalesRefusal, isShortAffirmation, isPurchaseProcessQuestion, pendingDecisionFromQuestion } from './customer-decision';
 
 // ═══════════════════════════════════════════════════════════════
@@ -12,6 +13,8 @@ import { isSalesRefusal, isShortAffirmation, isPurchaseProcessQuestion, pendingD
 export type ClosingMode =
   | 'none'                // Not ready to close
   | 'soft_close'          // Review a selected option without assuming execution consent
+  | 'trial_close'         // Gentle trial close when product is identified & questions resolved
+  | 'alternative_close'   // Binary/choice close when customer compares >= 2 options
   | 'direct_close'        // "أرسل لك رابط الدفع؟" — clear CTA
   | 'urgency_close'       // Legacy mode; no longer inferred by this engine
   | 'assumptive_close'    // Legacy mode; no longer inferred by this engine
@@ -82,11 +85,21 @@ export function buildClosingDirective(params: {
   customerProfile: CustomerProfile | null;
   hasAbandonedCart: boolean;
   isGoldenHour: boolean;
+  understanding?: ConversationUnderstanding | null;
 }): ClosingDirective {
-  const { message, intent, previousMessages, session, hasAbandonedCart } = params;
+  const { message, intent, previousMessages, session, hasAbandonedCart, understanding } = params;
 
   // Don't try to close in these states
-  if (intent === 'declined' || isSalesRefusal(message) || isPurchaseProcessQuestion(message) || intent === 'post_purchase' || intent === 'browsing') {
+  if (
+    intent === 'declined' ||
+    isSalesRefusal(message) ||
+    isPurchaseProcessQuestion(message) ||
+    intent === 'post_purchase' ||
+    intent === 'browsing' ||
+    understanding?.intent === 'declined' ||
+    understanding?.intent === 'post_purchase' ||
+    understanding?.action === 'request_human'
+  ) {
     return { mode: 'none', confidence: 0, prompt: '' };
   }
 
@@ -114,7 +127,23 @@ export function buildClosingDirective(params: {
     };
   }
 
-  // ── 2. ASSUMPTIVE CLOSE: Positive after objection ──
+  // ── 2. ALTERNATIVE CLOSE: Comparing >= 2 options ──
+  if (
+    understanding &&
+    (intent === 'comparing' || understanding.nextStep === 'compare') &&
+    understanding.productIds.length >= 2 &&
+    !understanding.conditional &&
+    !understanding.ambiguous
+  ) {
+    return {
+      mode: 'alternative_close',
+      confidence: 82,
+      prompt: buildAlternativeClosePrompt(),
+      suggestedCTA: 'أي الخيارين يناسبك أكثر عشان نراجع تفاصيله؟',
+    };
+  }
+
+  // ── 3. ASSUMPTIVE CLOSE: Positive after objection ──
   if (signals.positiveAfterObjection) {
     return {
       mode: 'soft_close',
@@ -124,7 +153,24 @@ export function buildClosingDirective(params: {
     };
   }
 
-  // ── 3. SOFT CLOSE: Product selected but hasn't committed ──
+  // ── 4. TRIAL CLOSE: Specific product identified & no unresolved questions ──
+  if (
+    understanding &&
+    understanding.productIds.length > 0 &&
+    understanding.unresolvedQuestions.length === 0 &&
+    !understanding.conditional &&
+    !understanding.ambiguous &&
+    intent !== 'objecting'
+  ) {
+    return {
+      mode: 'trial_close',
+      confidence: 78,
+      prompt: buildTrialClosePrompt(),
+      suggestedCTA: 'تحب نراجع تفاصيل هذا الخيار لإتمام الطلب؟',
+    };
+  }
+
+  // ── 5. SOFT CLOSE: Product selected but hasn't committed ──
   if (signals.productSelected && !signals.paymentMentioned) {
     return {
       mode: 'soft_close',
@@ -134,7 +180,7 @@ export function buildClosingDirective(params: {
     };
   }
 
-  // ── 5. RECOVERY CLOSE: Has abandoned cart ──
+  // ── 6. RECOVERY CLOSE: Has abandoned cart ──
   if (signals.abandonedCartExists && intent !== 'objecting' && /السلة|سلتي|cart/i.test(message)) {
     return {
       mode: 'recovery_close',
@@ -157,8 +203,28 @@ function buildDirectClosePrompt(): string {
 - العميل أبدى رغبة واضحة بالشراء/الحجز
 - اطلب منه الخطوة التالية مباشرة: "أرسل لك رابط الطلب؟" أو "كم القطع؟"
 - راجع الخيار والكمية والسعر النهائي وما ينقص الاتفاق
+- عند التوجيه للدفع (إذا كان الدفع الإلكتروني متاحاً في المتجر): شجّع بلطف على الدفع الإلكتروني المسبق عبر مدى أو Apple Pay أو رابط الدفع (Tap) لأنه يضمن تأكيداً فورياً وأولوية في التجهيز والتأكيد مقارنةً بالدفع عند الاستلام (COD)، دون إجبار أو إلغاء لسياسة المتجر
 - نفذ فقط الاتفاق الذي وافق عليه العميل؛ تغير السعر أو الخيارات يحتاج تأكيداً جديداً
 - لا تقل إن الطلب أو الدفع نجح قبل وجود نتيجة مؤكدة من الأداة
+`;
+}
+
+function buildAlternativeClosePrompt(): string {
+  return `
+## ⚖️ إغلاق بديل (Alternative Close) — العميل يقارن:
+- العميل يقارن بين خيارين أو أكثر بوضوح
+- لخّص الفرق الجوهري بين الخيارين حسب احتياجه باختصار
+- اختم بسؤال اختيار ثنائي واضح يسهّل القرار: "أي الخيارين يناسبك أكثر عشان نراجع تفاصيله؟"
+- لا تفترض اختياراً قبل موافقة العميل الصريحة
+`;
+}
+
+function buildTrialClosePrompt(): string {
+  return `
+## 🧭 إغلاق تجريبي لطيف (Trial Close):
+- المنتج المطلوب واضح ولا توجد أسئلة معلقة
+- اقترح مراجعة تفاصيل الطلب أو التوفر بلطف: "تحب نراجع تفاصيل هذا الخيار لإتمام الطلب؟"
+- هذا سؤال استكشافي للموافقة وليس تنفيذاً فورياً للطلب
 `;
 }
 

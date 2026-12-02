@@ -1485,6 +1485,20 @@
       "when": 1795392000100,
       "tag": "0211_byaan_sync_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "5",
+      "when": 1795392000110,
+      "tag": "0212_auto_checkout_and_fulfillment_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "5",
+      "when": 1795392000120,
+      "tag": "0213_green_api_hardening_and_pool",
+      "breakpoints": true
     }
   ]
 }

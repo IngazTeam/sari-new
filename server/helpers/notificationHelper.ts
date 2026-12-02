@@ -80,18 +80,15 @@ export async function notifyMerchantAboutLimit(
         const user = await getUserById(merchant.userId);
         // @ts-ignore
         if (user && user.phone) {
-          // Send WhatsApp message using Green API
-          const apiUrl = whatsappInstance.apiUrl || 'https://api.green-api.com';
-          const url = `${apiUrl}/waInstance${whatsappInstance.instanceId}/sendMessage/${whatsappInstance.token}`;
-          
-          await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              // @ts-ignore
-              chatId: `${user.phone}@c.us`,
-              message,
-            }),
+          const { sendMerchantWhatsApp } = await import('../channels/whatsapp/service');
+          await sendMerchantWhatsApp({
+            merchantId,
+            instanceRecordId: whatsappInstance.id,
+            // @ts-ignore
+            to: user.phone,
+            kind: 'text',
+            text: message,
+            idempotencyKey: `limit_warning_${merchantId}_${max}`,
           });
         }
       } catch (error) {

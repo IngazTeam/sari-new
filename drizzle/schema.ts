@@ -292,7 +292,12 @@ export const conversations = mysqlTable("conversations", {
 	paymentLinkSentAt: timestamp("payment_link_sent_at", { mode: 'string' }),
 	supervisorIntervenedAt: timestamp("supervisor_intervened_at", { mode: 'string' }),
 	supervisorReason: varchar("supervisor_reason", { length: 50 }),
-});
+	chatJid: varchar("chat_jid", { length: 128 }),
+	customerLid: varchar("customer_lid", { length: 128 }),
+}, (table) => [
+	index("idx_conversations_merchant_phone").on(table.merchantId, table.customerPhone),
+	index("idx_conversations_merchant_lid").on(table.merchantId, table.customerLid),
+]);
 
 export const customerReviews = mysqlTable("customer_reviews", {
 	id: int().autoincrement().primaryKey(),
@@ -651,6 +656,12 @@ export const orders = mysqlTable("orders", {
 	checkoutSubtotalMinor: int('checkout_subtotal_minor'),
 	checkoutDiscountMinor: int('checkout_discount_minor'),
 	checkoutDiscountReleased: tinyint('checkout_discount_released').notNull().default(0),
+	fulfillmentState: varchar('fulfillment_state', { length: 40 }).default('pending').notNull(),
+	stockDeducted: tinyint('stock_deducted').default(0).notNull(),
+	stockRestored: tinyint('stock_restored').default(0).notNull(),
+	oversoldReviewRequired: tinyint('oversold_review_required').default(0).notNull(),
+	shippingCity: varchar('shipping_city', { length: 120 }),
+	shippingAddress: text('shipping_address'),
 	createdAt: timestamp({ mode: 'string' }).defaultNow().notNull(),
 	updatedAt: timestamp({ mode: 'string' }).defaultNow().onUpdateNow().notNull(),
 	isGift: tinyint().default(0).notNull(),
@@ -1498,6 +1509,12 @@ export const whatsappInstances = mysqlTable("whatsapp_instances", {
 	connectedAt: timestamp("connected_at", { mode: 'string' }),
 	expiresAt: timestamp("expires_at", { mode: 'string' }),
 	metadata: text(),
+	yellowCardBlockedUntil: datetime("yellow_card_blocked_until", { mode: 'string', fsp: 3 }),
+	yellowCardReason: varchar("yellow_card_reason", { length: 255 }),
+	campaignDailyDay: char("campaign_daily_day", { length: 10 }),
+	campaignDailyCount: int("campaign_daily_count", { unsigned: true }).default(0).notNull(),
+	campaignNextAllowedAt: datetime("campaign_next_allowed_at", { mode: 'string', fsp: 3 }),
+	webhookLastVerifiedAt: datetime("webhook_last_verified_at", { mode: 'string', fsp: 3 }),
 	createdAt: timestamp("created_at", { mode: 'string' }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { mode: 'string' }).defaultNow().onUpdateNow().notNull(),
 }, (table) => [
@@ -1509,6 +1526,23 @@ export const whatsappInstances = mysqlTable("whatsapp_instances", {
 		sql`\`is_primary\` IN (0, 1) AND (\`is_primary\` = 0 OR \`status\` = 'active')`,
 	),
 	index("idx_whatsapp_provider_phone_id").on(table.provider, table.phoneNumberId),
+]);
+
+export const whatsappInstancePool = mysqlTable("whatsapp_instance_pool", {
+	id: int().autoincrement().primaryKey(),
+	instanceId: varchar("instance_id", { length: 100 }).notNull(),
+	token: text().notNull(),
+	apiUrl: varchar("api_url", { length: 255 }).default('https://api.green-api.com').notNull(),
+	status: mysqlEnum(['available', 'assigned', 'retired']).default('available').notNull(),
+	assignedMerchantId: int("assigned_merchant_id"),
+	assignedAt: datetime("assigned_at", { mode: 'string', fsp: 3 }),
+	notes: varchar({ length: 255 }),
+	createdAt: datetime("created_at", { mode: 'string', fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).notNull(),
+	updatedAt: datetime("updated_at", { mode: 'string', fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)`).notNull(),
+}, (table) => [
+	uniqueIndex("uq_whatsapp_instance_pool_instance_id").on(table.instanceId),
+	index("idx_whatsapp_instance_pool_status_id").on(table.status, table.id),
+	index("idx_whatsapp_instance_pool_merchant").on(table.assignedMerchantId),
 ]);
 
 /**
@@ -2413,6 +2447,8 @@ export type OccasionCampaign = InferSelectModel<typeof occasionCampaigns>;
 export type InsertOccasionCampaign = InferInsertModel<typeof occasionCampaigns>;
 export type WhatsAppInstance = InferSelectModel<typeof whatsappInstances>;
 export type InsertWhatsAppInstance = InferInsertModel<typeof whatsappInstances>;
+export type WhatsAppInstancePool = InferSelectModel<typeof whatsappInstancePool>;
+export type InsertWhatsAppInstancePool = InferInsertModel<typeof whatsappInstancePool>;
 export type WhatsAppRequest = InferSelectModel<typeof whatsappRequests>;
 export type InsertWhatsAppRequest = InferInsertModel<typeof whatsappRequests>;
 export type SeoPage = InferSelectModel<typeof seoPages>;
@@ -2777,6 +2813,14 @@ export const merchantPaymentSettings = mysqlTable("merchant_payment_settings", {
 	// Status
 	isVerified: tinyint("is_verified").default(0).notNull(), // تم التحقق من صلاحية المفاتيح
 	lastVerifiedAt: timestamp("last_verified_at", { mode: 'string' }),
+
+	// Automatic Checkout & Shipping/Tax Policy
+	autoCheckoutEnabled: tinyint("auto_checkout_enabled").default(0).notNull(),
+	taxMode: mysqlEnum("tax_mode", ['none', 'included', 'excluded']).default('none').notNull(),
+	taxBps: int("tax_bps").default(0).notNull(),
+	shippingMode: mysqlEnum("shipping_mode", ['none', 'flat', 'free_above']).default('none').notNull(),
+	shippingFlatMinor: int("shipping_flat_minor").default(0).notNull(),
+	freeShippingThresholdMinor: int("free_shipping_threshold_minor").default(0).notNull(),
 
 	createdAt: timestamp("created_at", { mode: 'string' }).defaultNow().notNull(),
 	updatedAt: timestamp("updated_at", { mode: 'string' }).defaultNow().onUpdateNow().notNull(),
@@ -5321,3 +5365,17 @@ export const loyaltyActionReceipts=mysqlTable('loyalty_action_receipts',{
  requestKey:char('request_key',{length:36}).notNull(),requestDigest:char('request_digest',{length:64}).notNull(),resultJson:json('result_json').notNull(),
  createdAt:datetime('created_at',{mode:'string',fsp:3}).notNull().default(sql`CURRENT_TIMESTAMP(3)`),
 },table=>[uniqueIndex('uq_loyalty_request').on(table.merchantId,table.requestKey)]);
+
+export const orderFulfillmentEvents = mysqlTable('order_fulfillment_events', {
+  id: int().autoincrement().primaryKey(),
+  merchantId: int('merchant_id').notNull(),
+  orderId: int('order_id').notNull(),
+  eventType: varchar('event_type', { length: 64 }).notNull(),
+  status: mysqlEnum('status', ['pending', 'processing', 'dispatched', 'cancelled', 'failed']).default('pending').notNull(),
+  payloadJson: json('payload_json'),
+  createdAt: timestamp('created_at', { mode: 'string' }).defaultNow().notNull(),
+  processedAt: timestamp('processed_at', { mode: 'string' }),
+}, table => [
+  uniqueIndex('uq_order_fulfillment_event').on(table.orderId, table.eventType),
+  index('idx_fulfillment_merchant_status').on(table.merchantId, table.status),
+]);

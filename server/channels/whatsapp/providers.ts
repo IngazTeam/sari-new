@@ -15,6 +15,7 @@ function normalizedPersonalNumber(value: string): string {
 
 function normalizedGreenDestination(value: string): string {
   if (/^\d{8,30}@(c|g)\.us$/.test(value)) return value;
+  if (/^[\d-]{6,30}@lid$/.test(value)) return value;
   if (value.startsWith('group_')) {
     const groupId = value.slice(6);
     if (!/^\d{8,30}$/.test(groupId)) throw new Error('Invalid WhatsApp group destination');
@@ -59,13 +60,15 @@ export class GreenApiWhatsAppProvider implements WhatsAppProvider {
       const apiUrl = requireGreenApiUrl(config.apiUrl);
       const destination = normalizedGreenDestination(request.to);
       const endpoint = request.kind === 'text' ? 'sendMessage' : 'sendFileByUrl';
+      const quoted = request.quotedMessageId ? { quotedMessageId: request.quotedMessageId } : {};
       const body = request.kind === 'text'
-        ? { chatId: destination, message: request.text || '' }
+        ? { chatId: destination, message: request.text || '', ...quoted }
         : {
             chatId: destination,
             urlFile: requireHttpsMediaUrl(request.mediaUrl),
             fileName: (request.fileName || (request.kind === 'audio' ? 'audio.ogg' : request.kind === 'image' ? 'image.jpg' : 'document')).slice(0, 240),
             caption: (request.text || '').slice(0, 1024),
+            ...quoted,
           };
       attempted = true;
       const response = await axios.post(

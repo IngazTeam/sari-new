@@ -6,6 +6,8 @@ import {
   PaymentSettingsError,
 } from "./payment-settings-authority";
 import {
+  autoCheckoutPolicyDefaults,
+  autoCheckoutPolicySchema,
   paymentSettingsDefaults,
   paymentSettingsWorkspace,
   paymentSettingsSave,
@@ -14,6 +16,7 @@ import {
   paymentSettingsProbeResult,
   tapPublicKeyInput,
   tapSecretKeyInput,
+  type AutoCheckoutPolicy,
   type PaymentSettingsWorkspace,
 } from "../../shared/payment-settings-workspace";
 import { testTapCredentials } from "./tap-client";
@@ -29,6 +32,12 @@ const columns = [
   "default_currency",
   "is_verified",
   "last_verified_at",
+  "auto_checkout_enabled",
+  "tax_mode",
+  "tax_bps",
+  "shipping_mode",
+  "shipping_flat_minor",
+  "free_shipping_threshold_minor",
 ];
 async function stored(tx: PoolConnection, merchantId: number, write = false) {
   const [rows] = await tx.execute<any[]>(
@@ -62,6 +71,17 @@ function secret(raw: unknown): {
   } catch {
     return { state: "unreadable", value: null };
   }
+}
+function readAutoCheckoutPolicy(raw: any): AutoCheckoutPolicy {
+  const parsed = autoCheckoutPolicySchema.safeParse({
+    autoCheckoutEnabled: raw?.auto_checkout_enabled === undefined ? false : Boolean(raw.auto_checkout_enabled),
+    taxMode: raw?.tax_mode ?? autoCheckoutPolicyDefaults.taxMode,
+    taxBps: raw?.tax_bps === undefined ? autoCheckoutPolicyDefaults.taxBps : Number(raw.tax_bps),
+    shippingMode: raw?.shipping_mode ?? autoCheckoutPolicyDefaults.shippingMode,
+    shippingFlatMinor: raw?.shipping_flat_minor === undefined ? autoCheckoutPolicyDefaults.shippingFlatMinor : Number(raw.shipping_flat_minor),
+    freeShippingThresholdMinor: raw?.free_shipping_threshold_minor === undefined ? autoCheckoutPolicyDefaults.freeShippingThresholdMinor : Number(raw.free_shipping_threshold_minor),
+  });
+  return parsed.success ? parsed.data : { ...autoCheckoutPolicyDefaults };
 }
 export function projectPaymentSettings(
   actorId: number,
@@ -117,6 +137,8 @@ export function projectPaymentSettings(
       storedRecords: 0,
       values: paymentSettingsDefaults,
       secretState: "missing",
+      autoCheckoutEnabled: false,
+      autoCheckoutPolicy: { ...autoCheckoutPolicyDefaults },
     });
   const raw = rows[0];
   if (
@@ -160,6 +182,7 @@ export function projectPaymentSettings(
   )
     invalidFields.push("verification");
   const verified = verifiedFlag === true && keysMatchMode && !!verifiedAt;
+  const autoCheckoutPolicy = readAutoCheckoutPolicy(raw);
   return paymentSettingsWorkspace.parse({
     ...base,
     revision,
@@ -175,6 +198,8 @@ export function projectPaymentSettings(
       values.tapEnabled === true &&
       verified &&
       values.defaultCurrency === "SAR",
+    autoCheckoutEnabled: autoCheckoutPolicy.autoCheckoutEnabled,
+    autoCheckoutPolicy,
   });
 }
 export function readPaymentSettingsWorkspace(
@@ -251,11 +276,22 @@ export function savePaymentSettingsWorkspace(
         credentialsChanged ||
         !input.tapEnabled ||
         before.invalidFields.includes("verification");
+      const currentPolicy = readAutoCheckoutPolicy(current);
+      const nextPolicy = input.autoCheckoutPolicy;
+      const policyChanged = !!nextPolicy && (
+        currentPolicy.autoCheckoutEnabled !== nextPolicy.autoCheckoutEnabled ||
+        currentPolicy.taxMode !== nextPolicy.taxMode ||
+        currentPolicy.taxBps !== nextPolicy.taxBps ||
+        currentPolicy.shippingMode !== nextPolicy.shippingMode ||
+        currentPolicy.shippingFlatMinor !== nextPolicy.shippingFlatMinor ||
+        currentPolicy.freeShippingThresholdMinor !== nextPolicy.freeShippingThresholdMinor
+      );
       const changed =
         !current ||
         credentialsChanged ||
         before.values!.tapEnabled !== input.tapEnabled ||
         before.values!.defaultCurrency !== input.defaultCurrency ||
+        policyChanged ||
         (resetVerification &&
           (current.is_verified !== 0 || current.last_verified_at !== null));
       if (changed) {
@@ -268,16 +304,37 @@ export function savePaymentSettingsWorkspace(
           resetVerification ? 0 : (current?.is_verified ?? 0),
           resetVerification ? null : (current?.last_verified_at ?? null),
         ];
-        if (current)
-          await tx.execute(
-            "UPDATE merchant_payment_settings SET tap_enabled=?,tap_public_key=?,tap_secret_key=?,tap_test_mode=?,default_currency=?,is_verified=?,last_verified_at=? WHERE id=? AND merchant_id=?",
-            [...values, current.id, merchantId]
-          );
-        else
-          await tx.execute(
-            "INSERT INTO merchant_payment_settings(tap_enabled,tap_public_key,tap_secret_key,tap_test_mode,default_currency,is_verified,last_verified_at,merchant_id,auto_send_payment_link,payment_link_message) VALUES (?,?,?,?,?,?,?,?,0,NULL)",
-            [...values, merchantId]
-          );
+        if (nextPolicy) {
+          const policyValues = [
+            Number(nextPolicy.autoCheckoutEnabled),
+            nextPolicy.taxMode,
+            nextPolicy.taxBps,
+            nextPolicy.shippingMode,
+            nextPolicy.shippingFlatMinor,
+            nextPolicy.freeShippingThresholdMinor,
+          ];
+          if (current)
+            await tx.execute(
+              "UPDATE merchant_payment_settings SET tap_enabled=?,tap_public_key=?,tap_secret_key=?,tap_test_mode=?,default_currency=?,is_verified=?,last_verified_at=?,auto_checkout_enabled=?,tax_mode=?,tax_bps=?,shipping_mode=?,shipping_flat_minor=?,free_shipping_threshold_minor=? WHERE id=? AND merchant_id=?",
+              [...values, ...policyValues, current.id, merchantId]
+            );
+          else
+            await tx.execute(
+              "INSERT INTO merchant_payment_settings(tap_enabled,tap_public_key,tap_secret_key,tap_test_mode,default_currency,is_verified,last_verified_at,auto_checkout_enabled,tax_mode,tax_bps,shipping_mode,shipping_flat_minor,free_shipping_threshold_minor,merchant_id,auto_send_payment_link,payment_link_message) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,NULL)",
+              [...values, ...policyValues, merchantId]
+            );
+        } else {
+          if (current)
+            await tx.execute(
+              "UPDATE merchant_payment_settings SET tap_enabled=?,tap_public_key=?,tap_secret_key=?,tap_test_mode=?,default_currency=?,is_verified=?,last_verified_at=? WHERE id=? AND merchant_id=?",
+              [...values, current.id, merchantId]
+            );
+          else
+            await tx.execute(
+              "INSERT INTO merchant_payment_settings(tap_enabled,tap_public_key,tap_secret_key,tap_test_mode,default_currency,is_verified,last_verified_at,merchant_id,auto_send_payment_link,payment_link_message) VALUES (?,?,?,?,?,?,?,?,0,NULL)",
+              [...values, merchantId]
+            );
+        }
       }
       const afterRows = await stored(tx, merchantId, true),
         workspace = projectPaymentSettings(

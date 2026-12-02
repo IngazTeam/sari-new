@@ -374,6 +374,14 @@ export async function applyTapOrderPaymentStateInTransaction(connection: PoolCon
   }
 
   if (nextStatus === 'captured' || nextStatus === 'refunded') {
+    if (target.kind === 'order') {
+      await applyPostPaymentFulfillmentEffects(connection, {
+        merchantId: payment.merchant_id,
+        orderId: target.id,
+        paymentId: payment.id,
+        nextStatus,
+      });
+    }
     await projectTapPurchaseMemory(connection, { merchantId: payment.merchant_id, paymentId: payment.id, conversationId: metadata.conversationId });
     await recordTapSalesPaymentFact(connection, payment.merchant_id, payment.id);
   }
@@ -383,4 +391,219 @@ export async function applyTapOrderPaymentStateInTransaction(connection: PoolCon
     target,
     conversationId: metadata.conversationId,
   };
+}
+
+type OrderItemLine = { productId: number; variantId: number | null; quantity: number };
+
+function parseOrderItemsForFulfillment(rawItems: unknown): OrderItemLine[] {
+  if (!rawItems) return [];
+  try {
+    const parsed = typeof rawItems === 'string' ? JSON.parse(rawItems) : rawItems;
+    if (!Array.isArray(parsed)) return [];
+    const lines: OrderItemLine[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue;
+      const productId = Number((entry as any).productId);
+      const quantity = Number((entry as any).quantity);
+      const rawVariant = (entry as any).variantId;
+      const variantId = rawVariant == null ? null : Number(rawVariant);
+      if (
+        Number.isSafeInteger(productId) && productId > 0
+        && Number.isSafeInteger(quantity) && quantity > 0
+        && (variantId === null || (Number.isSafeInteger(variantId) && variantId > 0))
+      ) {
+        lines.push({ productId, variantId, quantity });
+      }
+    }
+    return lines.sort((a, b) => a.productId - b.productId || (a.variantId ?? 0) - (b.variantId ?? 0));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Atomically deducts/restores product stock and manages deferred shipping outbox
+ * events inside the Tap payment state transaction. Never rolls back a captured
+ * Tap payment due to insufficient stock; instead flags oversold_review_required.
+ */
+export async function applyPostPaymentFulfillmentEffects(
+  connection: PoolConnection,
+  input: {
+    merchantId: number;
+    orderId: number;
+    paymentId: number;
+    nextStatus: 'captured' | 'refunded';
+  },
+): Promise<{ oversold: boolean; stockDeducted: boolean; stockRestored: boolean }> {
+  const [orderRows] = await connection.execute(
+    `SELECT id, items, stock_deducted, stock_restored, oversold_review_required,
+            fulfillment_state, shipping_city, shipping_address, city, address
+       FROM orders
+      WHERE id = ? AND merchantId = ?
+      LIMIT 1 FOR UPDATE`,
+    [input.orderId, input.merchantId],
+  );
+  const order = Array.isArray(orderRows) ? (orderRows as Array<Record<string, unknown>>)[0] : undefined;
+  if (!order) {
+    return { oversold: false, stockDeducted: false, stockRestored: false };
+  }
+  const items = parseOrderItemsForFulfillment(order.items);
+
+  if (input.nextStatus === 'captured') {
+    let oversold = false;
+    let stockDeducted = Number(order.stock_deducted ?? 0) === 1;
+    const deductedItems: Array<{ productId: number; variantId?: number; quantity: number }> = [];
+    if (!stockDeducted) {
+      for (const item of items) {
+        const [pRows] = await connection.execute(
+          `SELECT id, stock, track_inventory, has_variants
+             FROM products
+            WHERE id = ? AND merchantId = ?
+            LIMIT 1 FOR UPDATE`,
+          [item.productId, input.merchantId],
+        );
+        const product = Array.isArray(pRows) ? (pRows as Array<Record<string, unknown>>)[0] : undefined;
+        if (!product || Number(product.track_inventory) !== 1) continue;
+        if (item.variantId) {
+          const [vRows] = await connection.execute(
+            `SELECT id, stock
+               FROM product_variants
+              WHERE id = ? AND product_id = ? AND merchant_id = ?
+              LIMIT 1 FOR UPDATE`,
+            [item.variantId, item.productId, input.merchantId],
+          );
+          const variant = Array.isArray(vRows) ? (vRows as Array<Record<string, unknown>>)[0] : undefined;
+          const availableStock = Math.max(0, Number(variant?.stock ?? 0));
+          if (!variant || availableStock < item.quantity) {
+            oversold = true;
+          }
+          if (variant) {
+            const actualDeducted = Math.min(availableStock, item.quantity);
+            if (actualDeducted > 0) {
+              deductedItems.push({ productId: item.productId, variantId: item.variantId, quantity: actualDeducted });
+              await connection.execute(
+                `UPDATE product_variants
+                    SET stock = GREATEST(COALESCE(stock, 0) - ?, 0)
+                  WHERE id = ? AND product_id = ? AND merchant_id = ?`,
+                [actualDeducted, item.variantId, item.productId, input.merchantId],
+              );
+            }
+          }
+        } else {
+          const availableStock = Math.max(0, Number(product.stock ?? 0));
+          if (availableStock < item.quantity) {
+            oversold = true;
+          }
+          const actualDeducted = Math.min(availableStock, item.quantity);
+          if (actualDeducted > 0) {
+            deductedItems.push({ productId: item.productId, quantity: actualDeducted });
+            await connection.execute(
+              `UPDATE products
+                  SET stock = GREATEST(COALESCE(stock, 0) - ?, 0)
+                WHERE id = ? AND merchantId = ?`,
+              [actualDeducted, item.productId, input.merchantId],
+            );
+          }
+        }
+      }
+      await connection.execute(
+        `UPDATE orders
+            SET stock_deducted = 1,
+                oversold_review_required = CASE WHEN ? = 1 THEN 1 ELSE oversold_review_required END,
+                fulfillment_state = CASE WHEN ? = 1 THEN 'oversold_review' ELSE 'ready_for_shipment' END
+          WHERE id = ? AND merchantId = ?`,
+        [oversold ? 1 : 0, oversold ? 1 : 0, input.orderId, input.merchantId],
+      );
+      stockDeducted = true;
+    }
+
+    const payload = JSON.stringify({
+      orderId: input.orderId,
+      paymentId: input.paymentId,
+      oversold,
+      deductedItems,
+      shippingCity: order.shipping_city ?? order.city ?? null,
+      shippingAddress: order.shipping_address ?? order.address ?? null,
+    });
+    await connection.execute(
+      `INSERT INTO order_fulfillment_events (merchant_id, order_id, event_type, status, payload_json)
+       VALUES (?, ?, 'order.paid_ready_for_shipment', 'pending', ?)
+       ON DUPLICATE KEY UPDATE status = status`,
+      [input.merchantId, input.orderId, payload],
+    );
+    if (oversold) {
+      await connection.execute(
+        `INSERT INTO order_fulfillment_events (merchant_id, order_id, event_type, status, payload_json)
+         VALUES (?, ?, 'order.oversold_review_required', 'pending', ?)
+         ON DUPLICATE KEY UPDATE status = status`,
+        [input.merchantId, input.orderId, payload],
+      );
+    }
+    return { oversold, stockDeducted, stockRestored: false };
+  }
+
+  // REFUNDED path: idempotent stock restoration & outbox cancellation
+  let stockRestored = Number(order.stock_restored ?? 0) === 1;
+  const wasDeducted = Number(order.stock_deducted ?? 0) === 1;
+  if (wasDeducted && !stockRestored) {
+    // Prefer exact deducted quantities persisted in order_fulfillment_events to prevent phantom stock on oversold refunds
+    let itemsToRestore = items;
+    try {
+      const [evRows] = await connection.execute(
+        `SELECT payload_json FROM order_fulfillment_events
+          WHERE order_id = ? AND merchant_id = ? AND event_type = 'order.paid_ready_for_shipment'
+          LIMIT 1`,
+        [input.orderId, input.merchantId],
+      );
+      const rawPayload = Array.isArray(evRows) ? (evRows as Array<Record<string, unknown>>)[0]?.payload_json : undefined;
+      const parsedPayload = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;
+      if (parsedPayload && Array.isArray((parsedPayload as any).deductedItems)) {
+        itemsToRestore = parseOrderItemsForFulfillment((parsedPayload as any).deductedItems);
+      }
+    } catch {
+      // Fallback to order items if event payload unavailable
+    }
+    for (const item of itemsToRestore) {
+      const [pRows] = await connection.execute(
+        `SELECT id, track_inventory
+           FROM products
+          WHERE id = ? AND merchantId = ?
+          LIMIT 1 FOR UPDATE`,
+        [item.productId, input.merchantId],
+      );
+      const product = Array.isArray(pRows) ? (pRows as Array<Record<string, unknown>>)[0] : undefined;
+      if (!product || Number(product.track_inventory) !== 1) continue;
+      if (item.variantId) {
+        await connection.execute(
+          `UPDATE product_variants
+              SET stock = COALESCE(stock, 0) + ?
+            WHERE id = ? AND product_id = ? AND merchant_id = ?`,
+          [item.quantity, item.variantId, item.productId, input.merchantId],
+        );
+      } else {
+        await connection.execute(
+          `UPDATE products
+              SET stock = COALESCE(stock, 0) + ?
+            WHERE id = ? AND merchantId = ?`,
+          [item.quantity, item.productId, input.merchantId],
+        );
+      }
+    }
+    await connection.execute(
+      `UPDATE orders
+          SET stock_restored = 1,
+              fulfillment_state = 'cancelled'
+        WHERE id = ? AND merchantId = ?`,
+      [input.orderId, input.merchantId],
+    );
+    stockRestored = true;
+  }
+
+  await connection.execute(
+    `UPDATE order_fulfillment_events
+        SET status = 'cancelled', processed_at = NOW()
+      WHERE order_id = ? AND merchant_id = ? AND status = 'pending'`,
+    [input.orderId, input.merchantId],
+  );
+  return { oversold: false, stockDeducted: wasDeducted, stockRestored };
 }

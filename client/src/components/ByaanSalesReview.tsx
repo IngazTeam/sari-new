@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { trpc } from '@/lib/trpc';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { byaanSalesReviewAccess, byaanSalesReviewPage } from '@shared/byaan-sales-review';
 import { byaanEnrollmentRecoveryOutput } from '@shared/byaan-enrollment-recovery';
@@ -41,9 +42,26 @@ function Records({ merchantId }: { merchantId: number }) {
   const valid = parsed.success && parsed.data.merchantId === merchantId && (!beforeId || parsed.data.items.every(i => i.id < beforeId));
   const loading = query.isFetching || query.isLoading || query.isPaused;
   const format = (value: string) => new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+  const items = valid ? parsed.data.items : [];
+  const reportedCount = items.filter(item => item.evidence === 'consistent' && item.state === 'reported').length;
+  const pendingCount = items.filter(item => item.evidence !== 'invalid' && (item.state === 'preparing' || item.state === 'dispatching')).length;
+  const attentionCount = items.filter(item => item.evidence === 'invalid' || item.state === 'unknown' || item.state === 'not_sent').length;
   return <div className="min-w-0 space-y-4 p-4 text-sm">
     <p className="leading-relaxed">{t('merchantUx.byaanSales.scope')}</p>
     <p className="rounded-lg bg-muted p-3 leading-relaxed">{t('merchantUx.byaanSales.limits')}</p>
+    {!loading && !query.isError && valid && items.length > 0 && (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-3" aria-label={t('merchantUx.byaanSales.outboxHealthTitle')}>
+        <span className="font-medium">{t('merchantUx.byaanSales.outboxHealthTitle')}</span>
+        <div className="flex flex-wrap gap-2">
+          <Badge variant={attentionCount > 0 ? 'destructive' : pendingCount > 0 ? 'secondary' : 'outline'}>
+            {attentionCount > 0 ? t('merchantUx.byaanSales.outboxAttention') : pendingCount > 0 ? t('merchantUx.byaanSales.outboxPending') : t('merchantUx.byaanSales.outboxHealthy')}
+          </Badge>
+          <Badge variant="secondary">{t('merchantUx.byaanSales.outboxReportedCount', { count: reportedCount })}</Badge>
+          {pendingCount > 0 && <Badge variant="outline">{t('merchantUx.byaanSales.outboxPendingCount', { count: pendingCount })}</Badge>}
+          {attentionCount > 0 && <Badge variant="destructive">{t('merchantUx.byaanSales.outboxAttentionCount', { count: attentionCount })}</Badge>}
+        </div>
+      </div>
+    )}
     {loading ? <p role="status" data-byaan-review-loading>{t('merchantUx.byaanSales.loading')}</p>
       : query.isError || !valid ? <p role="alert" data-byaan-review-error>{t('merchantUx.byaanSales.failed')}</p>
         : <div data-byaan-review-list className="grid min-w-0 gap-3 md:grid-cols-2">

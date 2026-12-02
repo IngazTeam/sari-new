@@ -1279,6 +1279,46 @@ export async function getConversationByMerchantAndPhone(
   return result.length > 0 ? result[0] : undefined;
 }
 
+export async function getConversationByMerchantAndLid(
+  merchantId: number,
+  customerLid: string
+): Promise<Conversation | undefined> {
+  const db = await getDb();
+  if (!db || !customerLid) return undefined;
+
+  const result = await db
+    .select()
+    .from(conversations)
+    .where(and(eq(conversations.merchantId, merchantId), eq(conversations.customerLid, customerLid)))
+    .orderBy(desc(conversations.lastMessageAt))
+    .limit(1);
+
+  return result.length > 0 ? result[0] : undefined;
+}
+
+export async function findQuotedMessageTextByExternalId(
+  merchantId: number,
+  externalId: string
+): Promise<string | undefined> {
+  if (!Number.isSafeInteger(merchantId) || merchantId <= 0 || !externalId) return undefined;
+  const pool = await getPool();
+  if (!pool) return undefined;
+  try {
+    const [rows] = await pool.execute(
+      `SELECT m.content
+         FROM messages m
+         INNER JOIN conversations c ON c.id = m.conversationId
+        WHERE c.merchantId = ? AND m.externalId = ?
+        LIMIT 1`,
+      [merchantId, externalId],
+    );
+    const content = Array.isArray(rows) ? (rows as any[])[0]?.content : undefined;
+    return typeof content === 'string' && content.trim() ? content.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function getConversationsByMerchantId(
   merchantId: number,
   opts?: { limit?: number; offset?: number }
@@ -5225,18 +5265,28 @@ export async function getSetupWizardProgress(merchantId: number) {
 }
 
 // Google Integrations
+function decryptGoogleIntegration<T extends GoogleIntegration | undefined>(record: T): T {
+  return record && record.credentials
+    ? { ...record, credentials: decryptSecret(record.credentials) }
+    : record;
+}
+
 export async function createGoogleIntegration(integration: InsertGoogleIntegration) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  const [result] = await db.insert(googleIntegrations).values(integration);
+  const values = integration.credentials
+    ? { ...integration, credentials: encryptSecret(integration.credentials) }
+    : integration;
+  const [result] = await db.insert(googleIntegrations).values(values);
   return Number(result.insertId);
 }
 
 export async function getGoogleIntegrationsByMerchant(merchantId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  return await db.select().from(googleIntegrations)
+  const results = await db.select().from(googleIntegrations)
     .where(eq(googleIntegrations.merchantId, merchantId));
+  return results.map(row => decryptGoogleIntegration(row));
 }
 
 export async function getGoogleIntegration(merchantId: number, integrationType: 'calendar' | 'sheets') {
@@ -5247,13 +5297,16 @@ export async function getGoogleIntegration(merchantId: number, integrationType: 
       eq(googleIntegrations.merchantId, merchantId),
       eq(googleIntegrations.integrationType, integrationType)
     ));
-  return results[0];
+  return decryptGoogleIntegration(results[0]);
 }
 
 export async function updateGoogleIntegration(id: number, data: Partial<InsertGoogleIntegration>) {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
-  await db.update(googleIntegrations).set(data).where(eq(googleIntegrations.id, id));
+  const patch = data.credentials
+    ? { ...data, credentials: encryptSecret(data.credentials) }
+    : data;
+  await db.update(googleIntegrations).set(patch).where(eq(googleIntegrations.id, id));
 }
 
 export async function deleteGoogleIntegration(id: number) {
@@ -5396,6 +5449,12 @@ export async function getAllMerchantsWithCalendar() {
 // ==================== Google OAuth Settings ====================
 
 // Get Google OAuth settings
+function decryptGoogleOAuthSettings<T extends GoogleOAuthSettings | undefined | null>(record: T): T {
+  return record && record.clientSecret
+    ? { ...record, clientSecret: decryptSecret(record.clientSecret) }
+    : record;
+}
+
 export async function getGoogleOAuthSettings() {
   const db = await getDb();
   if (!db) throw new Error("Database not available");
@@ -5404,7 +5463,7 @@ export async function getGoogleOAuthSettings() {
     .from(googleOAuthSettings)
     .limit(1);
 
-  return results[0] || null;
+  return decryptGoogleOAuthSettings(results[0] || null);
 }
 
 // Create or update Google OAuth settings
@@ -5417,12 +5476,13 @@ export async function upsertGoogleOAuthSettings(data: {
   if (!db) throw new Error("Database not available");
 
   const existing = await getGoogleOAuthSettings();
+  const encryptedClientSecret = encryptSecret(data.clientSecret);
 
   if (existing) {
     await db.update(googleOAuthSettings)
       .set({
         clientId: data.clientId,
-        clientSecret: data.clientSecret,
+        clientSecret: encryptedClientSecret,
         isEnabled: data.isEnabled ?? existing.isEnabled,
         updatedAt: formatDateForDB(new Date()),
       })
@@ -5433,7 +5493,7 @@ export async function upsertGoogleOAuthSettings(data: {
     const [result] = await db.insert(googleOAuthSettings)
       .values({
         clientId: data.clientId,
-        clientSecret: data.clientSecret,
+        clientSecret: encryptedClientSecret,
         isEnabled: data.isEnabled ?? 1,
       });
 
@@ -9045,14 +9105,15 @@ export async function getExpiringSubscriptions(daysBeforeExpiry: number) {
     return [];
   }
 
+  const formatMysqlUtc = (d: Date) => d.toISOString().slice(0, 19).replace('T', ' ');
   const results = await db.select().from(merchantSubscriptions)
     .where(and(
       or(
         eq(merchantSubscriptions.status, 'trial'),
         eq(merchantSubscriptions.status, 'active')
       ),
-      gte(merchantSubscriptions.endDate, now.toISOString()),
-      lte(merchantSubscriptions.endDate, targetDate.toISOString())
+      gte(merchantSubscriptions.endDate, formatMysqlUtc(now)),
+      lte(merchantSubscriptions.endDate, formatMysqlUtc(targetDate))
     ));
 
   // Filter out records with invalid endDate
@@ -10223,7 +10284,7 @@ export async function getGoogleIntegrationStatus(merchantId: number): Promise<an
         eq(googleIntegrations.merchantId, merchantId),
         eq(googleIntegrations.integrationType, 'calendar')
       ));
-    return integration || null;
+    return integration ? decryptGoogleIntegration(integration) : null;
   } catch (error) {
     console.error('[DB] Error getting Google integration status:', error);
     return null;

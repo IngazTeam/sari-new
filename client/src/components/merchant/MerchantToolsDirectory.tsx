@@ -2,7 +2,12 @@ import { useId } from "react";
 import { Link } from "wouter";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, ArrowRight, Search, SearchX } from "lucide-react";
-import { merchantSections, navigableMerchantTools } from "./navigation";
+import {
+  matchesBusinessType,
+  merchantSections,
+  navigableMerchantTools,
+} from "./navigation";
+import type { MerchantBusinessType } from "./tools";
 import {
   searchMerchantTools,
   toolTranslationKey,
@@ -13,10 +18,16 @@ export function MerchantToolsDirectory({
   filters,
   onChange,
   unknownSection = false,
+  businessType = "both",
+  showAllTools = true,
+  onToggleShowAll,
 }: {
   filters: ToolFilters;
   onChange: (value: ToolFilters, replace: boolean) => void;
   unknownSection?: boolean;
+  businessType?: MerchantBusinessType;
+  showAllTools?: boolean;
+  onToggleShowAll?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const id = useId();
@@ -26,7 +37,17 @@ export function MerchantToolsDirectory({
     t(toolTranslationKey(path), { lng: language });
   const sectionLabel = (section: string, language: "ar" | "en") =>
     t(`merchantNavigationUx.sections.${section}`, { lng: language });
-  const tools = searchMerchantTools(filters, label, sectionLabel);
+  const hideOtherBusinessTypes = businessType !== "both" && !showAllTools;
+  const scopedCatalog = hideOtherBusinessTypes
+    ? navigableMerchantTools.filter((tool) =>
+        matchesBusinessType(tool.businessScope, businessType),
+      )
+    : navigableMerchantTools;
+  const tools = searchMerchantTools(filters, label, sectionLabel).filter(
+    (tool) =>
+      !hideOtherBusinessTypes ||
+      matchesBusinessType(tool.businessScope, businessType),
+  );
   const filtered = !!filters.query || filters.section !== "all";
   const reset = () => onChange({ query: "", section: "all" }, true);
   return (
@@ -83,6 +104,18 @@ export function MerchantToolsDirectory({
             {t("merchantToolsUx.reset")}
           </button>
         )}
+        {businessType !== "both" && onToggleShowAll && (
+          <button
+            className="mw-tools-reset"
+            type="button"
+            aria-pressed={showAllTools}
+            onClick={onToggleShowAll}
+          >
+            {showAllTools
+              ? t("merchantToolsUx.showRelevantTools")
+              : t("merchantToolsUx.showAllTools")}
+          </button>
+        )}
       </div>
       {unknownSection && (
         <p className="text-sm text-muted-foreground" role="status">
@@ -97,7 +130,7 @@ export function MerchantToolsDirectory({
       >
         {t("merchantToolsUx.results", {
           shown: tools.length,
-          total: navigableMerchantTools.length,
+          total: scopedCatalog.length,
         })}
       </p>
       <nav

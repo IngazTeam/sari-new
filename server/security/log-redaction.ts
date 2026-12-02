@@ -6,6 +6,7 @@ function redactString(input: string): string {
   return input
     .slice(0, MAX_STRING_LENGTH)
     .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/(\/waInstance\d+\/[A-Za-z]+\/)[^\s/?#]+/g, '$1[REDACTED]')
     .replace(/\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9_-]+\b/gi, '[REDACTED_KEY]')
     .replace(/([?&](?:token|secret|password|api[_-]?key)=)[^&\s]+/gi, '$1[REDACTED]')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')

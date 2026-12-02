@@ -108,10 +108,13 @@ export function fastPreCheck(
   const msg = customerMessage.toLowerCase();
 
   // 1. Contact leak — phone numbers, emails
-  // SEC-VAL-03: Catches Saudi local (05xxxxxxxx), international (+966), and generic 10+ digit numbers
-  const phonePattern = /(?:\+?966[-.\s]?)?0?5\d[-.\s]?\d{3}[-.\s]?\d{4}|(?:\+?\d{1,3}[-.\s]?)\d{10,14}/;
+  // SEC-VAL-03: Mask URLs and transactional reference tags so payment links & order IDs are never corrupted
+  const respForContactCheck = resp
+    .replace(/https?:\/\/[^\s<>()]+/gi, ' ')
+    .replace(/\[(?:Q|BC|BE|SC|BA|ZQ)-[^\]]+\]/g, ' ');
+  const phonePattern = /(?:\+?966[-.\s]?)?0?5\d[-.\s]?\d{3}[-.\s]?\d{4}|(?:\+\d{1,3}[-.\s]?)\d{8,14}/;
   const emailPattern = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
-  if (phonePattern.test(resp) || emailPattern.test(resp)) {
+  if (phonePattern.test(respForContactCheck) || emailPattern.test(respForContactCheck)) {
     violations.push({
       rule: 'contact_leak',
       severity: 'critical', // Restored to critical — surgical regex strip prevents GPT detail loss
@@ -147,7 +150,8 @@ export function fastPreCheck(
   }
 
   // 4. Missing price — customer asked about price but response has none
-  const priceAsked = /كم|سعر|أسعار|بكم|price|cost|كم سعر/.test(msg);
+  const msgWithoutQuantity = msg.replace(/(?:^|\s)كم\s+(?:يوم|أيام|ساعة|ساعات|مدة|مقعد|مقاعد|عدد|شهر|أشهر|شهور|أسبوع|أسابيع|اسبوع|اسابيع|دقيقة|دقائق|مرة|مرات|قطعة|قطع|حبة|حبات|كيلو|جرام|لتر|متر|شخص|أشخاص)(?=\s|[؟?.,!]|$)/gi, ' ');
+  const priceAsked = /(?:^|\s)كم(?=\s|[؟?.,!]|$)|سعر|أسعار|اسعار|بكم|تكلف|تكلفة|ثمن|price|cost/.test(msgWithoutQuantity);
   const priceInResponse = /\d+\s*(ريال|ر\.س|SAR|دينار|درهم|\$|USD)/i.test(resp) || /\d{2,}/.test(resp);
   const admitsNoPrice = /خلني أتأكد|ما عندي|أتحقق/.test(resp);
   if (priceAsked && !priceInResponse && !admitsNoPrice && resp.length > 30) {
@@ -335,7 +339,8 @@ export async function validateResponse(params: {
 
   // ── Phase 2: GPT-4o-mini deep check ──
   // Only for non-trivial responses (greetings/short replies skip this)
-  if (response.length < 30 || /^(وعليكم السلام|أهلاً|حياك|مرحبا|تمام)/.test(response)) {
+  const trimmedResp = response.trim();
+  if (trimmedResp.length < 30 || (trimmedResp.length < 35 && /^(وعليكم السلام|أهلاً|حياك|مرحبا|تمام)/.test(trimmedResp))) {
     return {
       passed: true,
       violations: fastViolations,
@@ -504,7 +509,7 @@ async function generateCorrectedResponse(params: {
 2. اذكر السعر إذا سأل العميل عنه — **ابحث في قائمة المنتجات المتوفرة عن السعر**
 3. لا تذكر منتجات غير موجودة في القائمة
 4. لا تشارك أرقام هواتف أو إيميلات. لا تدّعِ أنك سجلت أو حولت أو أرسلت شيئًا. قل: "لا أستطيع تنفيذ التحويل من هذه المحادثة؛ استخدم قناة الدعم المعتمدة في المتجر"
-5. اجعل الرد قصير ومباشر (150-250 حرف)
+5. اجعل الرد واضحاً ومقنعاً بطول مناسب للسؤال وتفاصيل العرض دون حشو
 6. **🔴 ممنوع تقول "خلني أتأكد" إذا المنتج موجود في القائمة!** — ابحث بالاسم العربي والإنجليزي وأجب
 7. حالة العميل: ${intent} — اختر CTA مناسب
 8. إذا كان العميل يطلب تعاونًا أو شراكة — رحب به دون ادعاء الإرسال أو التحويل، ووجّهه إلى قناة الدعم المعتمدة في المتجر

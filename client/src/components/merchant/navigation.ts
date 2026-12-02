@@ -9,7 +9,12 @@ import {
   ShoppingBag,
   Users,
 } from 'lucide-react';
-import { merchantTools, type MerchantSectionId } from './tools';
+import {
+  merchantTools,
+  type MerchantBusinessScope,
+  type MerchantBusinessType,
+  type MerchantSectionId,
+} from './tools';
 
 export const merchantSections = [
   {
@@ -165,6 +170,51 @@ export function merchantSectionForPath(path: string) {
     merchantSections.find(
       section => section.id === merchantToolForPath(cleanPath)?.section
     )
+  );
+}
+
+export function normalizeBusinessType(value: unknown): MerchantBusinessType {
+  return value === 'store' || value === 'services' || value === 'both'
+    ? value
+    : 'both';
+}
+
+export function matchesBusinessType(
+  scope: MerchantBusinessScope | undefined,
+  businessType: MerchantBusinessType
+): boolean {
+  if (!scope || scope === 'all' || businessType === 'both') return true;
+  return scope === businessType;
+}
+
+export function sectionTabsForBusinessType(
+  tabs: readonly string[],
+  businessType: MerchantBusinessType,
+  currentLocation?: string
+): string[] {
+  if (businessType === 'both') return [...tabs];
+  const filtered = tabs.filter(path => {
+    const scope = merchantToolForPath(path)?.businessScope;
+    return (
+      matchesBusinessType(scope, businessType) ||
+      (!!currentLocation &&
+        (currentLocation === path || currentLocation.startsWith(path + '/')))
+    );
+  });
+  return filtered.length ? filtered : [...tabs];
+}
+
+export function sectionPathForBusinessType(
+  section: (typeof merchantSections)[number],
+  businessType: MerchantBusinessType
+): string {
+  if (businessType === 'both') return section.path;
+  const defaultScope = merchantToolForPath(section.path)?.businessScope;
+  if (matchesBusinessType(defaultScope, businessType)) return section.path;
+  return (
+    section.tabs.find(path =>
+      matchesBusinessType(merchantToolForPath(path)?.businessScope, businessType)
+    ) ?? section.path
   );
 }
 

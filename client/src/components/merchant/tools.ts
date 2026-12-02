@@ -9,10 +9,13 @@ export type MerchantSectionId =
   | 'marketing'
   | 'analytics'
   | 'settings';
+export type MerchantBusinessScope = 'all' | 'store' | 'services';
+export type MerchantBusinessType = 'store' | 'services' | 'both';
 export type MerchantTool = {
   title: string;
   section: MerchantSectionId;
   paths: string[];
+  businessScope?: MerchantBusinessScope;
 };
 export const merchantTools: MerchantTool[] = [
   {
@@ -59,11 +62,13 @@ export const merchantTools: MerchantTool[] = [
     title: 'المنتجات',
     section: 'catalog',
     paths: ['/merchant/products'],
+    businessScope: 'store',
   },
   {
     title: 'استيراد المنتجات',
     section: 'catalog',
     paths: ['/merchant/products/upload'],
+    businessScope: 'store',
   },
   {
     title: 'المحادثات',
@@ -79,61 +84,73 @@ export const merchantTools: MerchantTool[] = [
     title: 'ربط سلة',
     section: 'settings',
     paths: ['/merchant/salla'],
+    businessScope: 'store',
   },
   {
     title: 'ربط بيان',
     section: 'settings',
     paths: ['/merchant/integrations/byaan'],
+    businessScope: 'services',
   },
   {
     title: 'بيان: الدورات والمتدربون',
     section: 'settings',
     paths: ['/merchant/byaan-dashboard'],
+    businessScope: 'services',
   },
   {
     title: 'ربط زد',
     section: 'settings',
     paths: ['/merchant/integrations/zid', '/merchant/zid/settings'],
+    businessScope: 'store',
   },
   {
     title: 'نتيجة تفويض زد',
     section: 'settings',
     paths: ['/merchant/zid/callback'],
+    businessScope: 'store',
   },
   {
     title: 'منتجات زد',
     section: 'catalog',
     paths: ['/merchant/zid/products'],
+    businessScope: 'store',
   },
   {
     title: 'سجل مزامنة زد',
     section: 'settings',
     paths: ['/merchant/zid/sync-logs'],
+    businessScope: 'store',
   },
   {
     title: 'ربط WooCommerce',
     section: 'settings',
     paths: ['/merchant/woocommerce/settings'],
+    businessScope: 'store',
   },
   {
     title: 'منتجات WooCommerce',
     section: 'catalog',
     paths: ['/merchant/woocommerce/products'],
+    businessScope: 'store',
   },
   {
     title: 'طلبات WooCommerce',
     section: 'sales',
     paths: ['/merchant/woocommerce/orders'],
+    businessScope: 'store',
   },
   {
     title: 'تحليلات WooCommerce',
     section: 'analytics',
     paths: ['/merchant/woocommerce/analytics'],
+    businessScope: 'store',
   },
   {
     title: 'ربط Calendly',
     section: 'settings',
     paths: ['/merchant/integrations/calendly'],
+    businessScope: 'services',
   },
   {
     title: 'كوبونات الخصم',
@@ -149,6 +166,7 @@ export const merchantTools: MerchantTool[] = [
     title: 'السلات المتروكة',
     section: 'marketing',
     paths: ['/merchant/abandoned-carts'],
+    businessScope: 'store',
   },
   {
     title: 'حملات المناسبات',
@@ -186,6 +204,7 @@ export const merchantTools: MerchantTool[] = [
     title: 'الطلبات',
     section: 'sales',
     paths: ['/merchant/orders'],
+    businessScope: 'store',
   },
   {
     title: 'تشخيص واتساب',
@@ -295,16 +314,19 @@ export const merchantTools: MerchantTool[] = [
     title: 'تقييمات المنتجات',
     section: 'customers',
     paths: ['/merchant/reviews'],
+    businessScope: 'store',
   },
   {
     title: 'تقييمات الحجوزات',
     section: 'customers',
     paths: ['/merchant/booking-reviews'],
+    businessScope: 'services',
   },
   {
     title: 'إشعارات الطلبات',
     section: 'settings',
     paths: ['/merchant/order-notifications'],
+    businessScope: 'store',
   },
   {
     title: 'الحساب والمتجر',
@@ -330,16 +352,19 @@ export const merchantTools: MerchantTool[] = [
     title: 'ربط Google Calendar',
     section: 'settings',
     paths: ['/merchant/calendar/settings'],
+    businessScope: 'services',
   },
   {
     title: 'التقويم',
     section: 'catalog',
     paths: ['/merchant/calendar'],
+    businessScope: 'services',
   },
   {
     title: 'مقدمو الخدمات',
     section: 'catalog',
     paths: ['/merchant/staff'],
+    businessScope: 'services',
   },
   {
     title: 'الفريق والصلاحيات',
@@ -350,31 +375,37 @@ export const merchantTools: MerchantTool[] = [
     title: 'الخدمات',
     section: 'catalog',
     paths: ['/merchant/services'],
+    businessScope: 'services',
   },
   {
     title: 'إضافة خدمة',
     section: 'catalog',
     paths: ['/merchant/services/new', '/merchant/services/:id/edit'],
+    businessScope: 'services',
   },
   {
     title: 'تفاصيل الخدمة',
     section: 'catalog',
     paths: ['/merchant/services/:id'],
+    businessScope: 'services',
   },
   {
     title: 'الحجوزات',
     section: 'catalog',
     paths: ['/merchant/bookings'],
+    businessScope: 'services',
   },
   {
     title: 'تصنيفات الخدمات',
     section: 'catalog',
     paths: ['/merchant/service-categories'],
+    businessScope: 'services',
   },
   {
     title: 'حزم الخدمات',
     section: 'catalog',
     paths: ['/merchant/service-packages'],
+    businessScope: 'services',
   },
   {
     title: 'ربط Google Sheets',
@@ -395,6 +426,7 @@ export const merchantTools: MerchantTool[] = [
     title: 'مخزون Google Sheets',
     section: 'catalog',
     paths: ['/merchant/sheets/inventory'],
+    businessScope: 'store',
   },
   {
     title: 'المدفوعات',

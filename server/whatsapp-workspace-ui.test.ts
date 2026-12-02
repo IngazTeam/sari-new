@@ -3,12 +3,14 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { whatsappWorkspaceEn as copy } from '../client/src/locales/whatsapp-workspace';
-const api = vi.hoisted(() => ({ merchant:{} as any, instances:{} as any, usage:{} as any, requests:{} as any, qr:{} as any, check:{} as any, callback:{} as any, pending:false, reconnect:vi.fn(), create:vi.fn(), toggle:vi.fn(), primary:vi.fn(), refresh:vi.fn(), meta:vi.fn() }));
+const api = vi.hoisted(() => ({ merchant:{} as any, instances:{} as any, usage:{} as any, requests:{} as any, qr:{} as any, check:{} as any, callback:{} as any, pending:false, reconnect:vi.fn(), create:vi.fn(), toggle:vi.fn(), primary:vi.fn(), refresh:vi.fn(), meta:vi.fn(), autoProvision:vi.fn(), pairingCode:vi.fn(), pairingCb:{} as any }));
 vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en'},t:(key:string)=>copy[key.split('.').at(-1) as keyof typeof copy]||key})}));
 vi.mock('@/lib/meta-embedded-signup',()=>({launchMetaEmbeddedSignup:api.meta}));
 vi.mock('@/lib/trpc',()=>({trpc:{
   merchants:{getCurrent:{useQuery:()=>api.merchant}},
-  whatsappWorkspace:{requests:{useQuery:()=>({...api.requests,refetch:api.refresh})},qr:{useQuery:()=>({...api.qr,refetch:api.refresh})},confirm:{useQuery:()=>({...api.check,refetch:api.refresh})}},
+  whatsappWorkspace:{requests:{useQuery:()=>({...api.requests,refetch:api.refresh})},qr:{useQuery:()=>({...api.qr,refetch:api.refresh})},confirm:{useQuery:()=>({...api.check,refetch:api.refresh})},
+    autoProvision:{useMutation:()=>({mutateAsync:api.autoProvision,isPending:false})},
+    pairingCode:{useMutation:(cb:any)=>{api.pairingCb=cb;return{mutate:api.pairingCode,isPending:false};}}},
   whatsappInstances:{listSafe:{useQuery:()=>({...api.instances,refetch:api.refresh})},getUsage:{useQuery:()=>({...api.usage,refetch:api.refresh})},
     toggleStatus:{useMutation:(cb:any)=>({mutate:api.toggle,isPending:api.pending})},setPrimary:{useMutation:()=>({mutate:api.primary,isPending:false})},
     reconnect:{useMutation:(cb:any)=>{api.callback=cb;return{mutate:api.reconnect,isPending:api.pending};}},refreshInstance:{useMutation:()=>({mutate:vi.fn(),isPending:false})},completeMetaEmbeddedSignup:{useMutation:()=>({mutateAsync:api.meta})},
@@ -30,7 +32,7 @@ it('includes pending and expired instances and does not label stored status as l
 it('does not replace data failures with an empty store or permit unverified new connections',async()=>{
   api.instances={isError:true};api.requests={isError:true};api.usage={isError:true};await render();
   expect(container.textContent).toContain(copy.instancesError);expect(container.textContent).toContain(copy.requestsError);expect(container.textContent).not.toContain(copy.empty);
-  expect(button(copy.qrRequest).disabled).toBe(true);expect(button(copy.meta).disabled).toBe(true);
+  expect(button(copy.qrRequest).disabled).toBe(true);expect(button(copy.meta)).toBeUndefined();
 });
 it('includes legacy request status and blocks another request while approval is outstanding',async()=>{
   api.requests.data=[{id:8,source:'legacy',status:'approved',phoneNumber:'966500000002',createdAt:'2026-09-01'}];await render();
@@ -58,7 +60,17 @@ it('does not close the QR dialog using a previous cached connection result',asyn
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 it('validates each request field without submitting invalid data and retains the typed values',async()=>{
+  api.autoProvision.mockRejectedValueOnce(new Error('manual_fallback'));
   await render();await click(copy.qrRequest);
   await act(async()=>{const input=document.querySelector<HTMLInputElement>('#wa-phone')!;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'invalid');input.dispatchEvent(new Event('input',{bubbles:true}));});
   await click(copy.sendRequest);expect(document.querySelector('#wa-phone-error')?.textContent).toBe(copy.phoneError);expect(api.create).not.toHaveBeenCalled();expect((document.querySelector('#wa-phone') as HTMLInputElement).value).toBe('invalid');
+});
+it('opens ConnectionDialog immediately when autoProvision returns readyForPairing and supports phone pairing tab',async()=>{
+  api.autoProvision.mockResolvedValueOnce({mode:'pool',requestId:44,source:'current',readyForPairing:true});
+  await render();await click(copy.qrRequest);
+  expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+  await click(copy.tabPhone);
+  await act(async()=>{const input=document.querySelector<HTMLInputElement>('#wa-pairing-phone')!;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'+966501234567');input.dispatchEvent(new Event('input',{bubbles:true}));});
+  await click(copy.phoneLinkRequest);
+  expect(api.pairingCode).toHaveBeenCalledWith({requestId:44,source:'current',phoneNumber:'966501234567'});
 });

@@ -17,6 +17,7 @@ import {
   reserveCalendarAppointmentRequest,
   readAppointmentCreationRequest,
 } from "./appointment-creation-requests";
+import { decryptSecret } from "./security/secrets";
 
 export class AppointmentCalendarReviewError extends Error {
   constructor() {
@@ -133,7 +134,11 @@ export async function cancelCalendarAppointment(
           appointment.calendar_target_id
       )
         throw new AppointmentCalendarReviewError();
-      const credentials = JSON.parse(integration.credentials || "{}");
+      const credentials = JSON.parse(
+        (integration.credentials
+          ? decryptSecret(integration.credentials)
+          : integration.credentials) || "{}"
+      );
       if (calendarIdentity(credentials) !== appointment.calendar_identity_hash)
         throw new AppointmentCalendarReviewError();
       await connection.execute(

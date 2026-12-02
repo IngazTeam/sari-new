@@ -1,9 +1,18 @@
 import { dashboardHomeLabels } from "@/lib/dashboard-labels";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DashboardSources } from "@/components/merchant/DashboardSources";
+import { normalizeBusinessType } from "@/components/merchant/navigation";
 import { useTranslation } from "react-i18next";
 import { Link, useSearch, useLocation } from "wouter";
-import { ArrowLeft, ArrowRight, Plus } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Circle,
+  Plus,
+} from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { DashboardAnalytics } from "@/components/merchant/DashboardAnalytics";
 import { AssistantScheduleStatus } from "@/components/merchant/AssistantScheduleStatus";
@@ -61,7 +70,12 @@ export default function MerchantDashboard() {
 function DashboardContent({
   merchant,
 }: {
-  merchant: { id: number; businessName: string };
+  merchant: {
+    id: number;
+    businessName: string;
+    businessType?: string | null;
+    autoReplyEnabled?: number | boolean | null;
+  };
 }) {
   const { label, i18n } = useLabels(),
     search = useSearch(),
@@ -88,9 +102,11 @@ function DashboardContent({
   );
   const count = trpc.conversations.count.useQuery(undefined, freshRead);
   const campaigns = trpc.campaigns.getStats.useQuery(undefined, freshRead);
+  const businessType = normalizeBusinessType(merchant.businessType);
+  const showStoreReviews = businessType !== "services";
   const reviews = trpc.reviews.getStats.useQuery(
     { merchantId: merchant.id },
-    freshRead
+    { ...freshRead, enabled: showStoreReviews }
   );
   const response = trpc.botSettings.shouldRespond.useQuery(
     undefined,
@@ -100,6 +116,115 @@ function DashboardContent({
     !onboarding.isError && !onboarding.isFetching ? onboarding.data : undefined;
   const setupCompleted = onboardingStatus?.setupCompleted === true;
   const channelReady = onboardingStatus?.channelState === "connected";
+  const catalogReady =
+    setupCompleted ||
+    (!summary.isError &&
+      !summary.isFetching &&
+      (summary.data?.products?.length ?? 0) > 0) ||
+    (typeof onboardingStatus?.currentStep === "number" &&
+      onboardingStatus.currentStep >= 4);
+  const autoReplyReady =
+    merchant.autoReplyEnabled !== undefined && merchant.autoReplyEnabled !== null
+      ? Boolean(merchant.autoReplyEnabled)
+      : Boolean(
+          !response.isError &&
+            !response.isFetching &&
+            response.data &&
+            (response.data.shouldRespond ||
+              response.data.reason !== "Auto-reply is disabled")
+        );
+  const [testedMarked, setTestedMarked] = useState(() => {
+    try {
+      return (
+        typeof window !== "undefined" &&
+        window.sessionStorage.getItem(`sari:checklist:tested:${merchant.id}`) ===
+          "1"
+      );
+    } catch {
+      return false;
+    }
+  });
+  const testedSariReady =
+    testedMarked ||
+    (setupCompleted &&
+      channelReady &&
+      autoReplyReady &&
+      !count.isError &&
+      typeof count.data === "number" &&
+      count.data > 0);
+  const checklistSteps = [
+    {
+      id: "catalog",
+      href:
+        businessType === "services"
+          ? "/merchant/services"
+          : "/merchant/products",
+      label:
+        businessType === "services"
+          ? label("checklistStepCatalogServices")
+          : label("checklistStepCatalogStore"),
+      done: catalogReady,
+    },
+    {
+      id: "whatsapp",
+      href: "/merchant/whatsapp-instances",
+      label: label("checklistStepWhatsapp"),
+      done: channelReady,
+    },
+    {
+      id: "autoReply",
+      href: "/merchant/bot-settings",
+      label: label("checklistStepAutoReply"),
+      done: autoReplyReady,
+    },
+    {
+      id: "testSari",
+      href: "/merchant/test-sari",
+      label: label("checklistStepTestSari"),
+      done: testedSariReady,
+      onClick: () => {
+        setTestedMarked(true);
+        try {
+          window.sessionStorage.setItem(
+            `sari:checklist:tested:${merchant.id}`,
+            "1"
+          );
+        } catch {
+          // Storage may be disabled in private browsing
+        }
+      },
+    },
+  ];
+  const checklistDoneCount = checklistSteps.filter(step => step.done).length;
+  const checklistAllDone = checklistDoneCount === checklistSteps.length;
+  const [checklistExpanded, setChecklistExpanded] = useState(true);
+  useEffect(() => {
+    if (checklistAllDone) {
+      setChecklistExpanded(false);
+    }
+  }, [checklistAllDone]);
+  const quickActions =
+    businessType === "store"
+      ? ([
+          ["/merchant/products", "manageProducts"],
+          ["/merchant/platform-integrations", "storeIntegrations"],
+          ["/merchant/campaigns/new", "newCampaign"],
+          ["/merchant/payment-settings", "paymentSettings"],
+        ] as const)
+      : businessType === "services"
+        ? ([
+            ["/merchant/services/new", "newService"],
+            ["/merchant/bookings", "manageBookings"],
+            ["/merchant/calendar", "viewCalendar"],
+            ["/merchant/whatsapp-instances", "whatsappChannel"],
+          ] as const)
+        : ([
+            ["/merchant/products", "manageProducts"],
+            ["/merchant/services/new", "newService"],
+            ["/merchant/whatsapp-instances", "whatsappChannel"],
+            ["/merchant/payment-settings", "paymentSettings"],
+            ["/merchant/campaigns/new", "newCampaign"],
+          ] as const);
   const locale = i18n.language.startsWith("ar") ? "ar-SA" : "en-GB",
     Arrow = i18n.dir() === "rtl" ? ArrowLeft : ArrowRight;
   const integer = (value: unknown) =>
@@ -176,6 +301,95 @@ function DashboardContent({
           </section>
         )
       )}
+      <section
+        className="mw-panel space-y-4"
+        aria-label={label("checklistTitle")}
+      >
+        <div className="mw-panel-header">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2>{label("checklistTitle")}</h2>
+              <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-semibold">
+                {checklistAllDone
+                  ? label("checklistComplete")
+                  : label("checklistProgress", {
+                      done: checklistDoneCount,
+                      total: checklistSteps.length,
+                    })}
+              </span>
+            </div>
+            <p>{label("checklistSubtitle")}</p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-expanded={checklistExpanded}
+            onClick={() => setChecklistExpanded(open => !open)}
+          >
+            {checklistExpanded
+              ? label("checklistHide")
+              : label("checklistShow")}
+            {checklistExpanded ? (
+              <ChevronUp aria-hidden="true" className="h-4 w-4" />
+            ) : (
+              <ChevronDown aria-hidden="true" className="h-4 w-4" />
+            )}
+          </Button>
+        </div>
+        <div
+          className="h-2 w-full overflow-hidden rounded-full bg-muted"
+          role="progressbar"
+          aria-valuenow={checklistDoneCount}
+          aria-valuemin={0}
+          aria-valuemax={checklistSteps.length}
+          aria-label={label("checklistTitle")}
+        >
+          <div
+            className="h-full rounded-full bg-primary transition-all duration-300"
+            style={{
+              width: `${(checklistDoneCount / checklistSteps.length) * 100}%`,
+            }}
+          />
+        </div>
+        {checklistExpanded && (
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {checklistSteps.map(step => (
+              <Link
+                key={step.id}
+                href={step.href}
+                onClick={step.onClick}
+                className="flex items-center justify-between gap-3 rounded-xl border bg-background/60 p-3.5 text-sm transition-colors hover:border-primary/40 hover:bg-muted/40"
+              >
+                <span className="flex items-center gap-2.5">
+                  {step.done ? (
+                    <CheckCircle2
+                      aria-hidden="true"
+                      className="h-5 w-5 shrink-0 text-emerald-600"
+                    />
+                  ) : (
+                    <Circle
+                      aria-hidden="true"
+                      className="h-5 w-5 shrink-0 text-muted-foreground"
+                    />
+                  )}
+                  <span className={step.done ? "font-medium" : "font-semibold"}>
+                    {step.label}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>
+                    {step.done
+                      ? label("checklistDone")
+                      : label("checklistPending")}
+                  </span>
+                  <Arrow aria-hidden="true" className="h-3.5 w-3.5" />
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
       <section className="mw-attention" aria-label={label("next")}>
         <div>
           <h2>{label("next")}</h2>
@@ -185,7 +399,9 @@ function DashboardContent({
           {(
             [
               ["/merchant/conversations?needs_human=1", "human"],
-              ["/merchant/products", "catalog"],
+              businessType === "services"
+                ? (["/merchant/services", "servicesCatalog"] as const)
+                : (["/merchant/products", "catalog"] as const),
               ["/merchant/campaigns", "campaigns"],
             ] as const
           ).map(([path, text]) => (
@@ -338,31 +554,33 @@ function DashboardContent({
                   : label("unavailable")}
             </strong>
           </Link>
-          <Link href="/merchant/reviews">
-            <div>
-              <p>{label("reviews")}</p>
-              <small>
-                {reviews.isFetching
-                  ? label("loading")
-                  : reviewsReady
-                    ? reviewsReady.totalReviews
-                      ? label("reviewsCount", {
-                          count: integer(reviewsReady.totalReviews),
-                        })
-                      : label("noReviews")
-                    : label("unavailable")}
-              </small>
-            </div>
-            <strong>
-              {reviews.isFetching ? label("loading") : reviewAverage}
-            </strong>
-          </Link>
+          {showStoreReviews && (
+            <Link href="/merchant/reviews">
+              <div>
+                <p>{label("reviews")}</p>
+                <small>
+                  {reviews.isFetching
+                    ? label("loading")
+                    : reviewsReady
+                      ? reviewsReady.totalReviews
+                        ? label("reviewsCount", {
+                            count: integer(reviewsReady.totalReviews),
+                          })
+                        : label("noReviews")
+                      : label("unavailable")}
+                </small>
+              </div>
+              <strong>
+                {reviews.isFetching ? label("loading") : reviewAverage}
+              </strong>
+            </Link>
+          )}
         </div>
-        {(campaigns.isError || reviews.isError) && (
+        {(campaigns.isError || (showStoreReviews && reviews.isError)) && (
           <PanelError
             retry={() => {
               void campaigns.refetch();
-              void reviews.refetch();
+              if (showStoreReviews) void reviews.refetch();
             }}
           />
         )}
@@ -389,15 +607,7 @@ function DashboardContent({
             <DialogDescription>{label("quickHelp")}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
-            {(
-              [
-                ["/merchant/conversations", "allConversations"],
-                ["/merchant/products", "manageProducts"],
-                ["/merchant/services/new", "newService"],
-                ["/merchant/sales-hub", "newQuote"],
-                ["/merchant/campaigns/new", "newCampaign"],
-              ] as const
-            ).map(([path, text]) => (
+            {quickActions.map(([path, text]) => (
               <Button asChild variant="outline" key={path}>
                 <Link href={path} onClick={() => setQuickOpen(false)}>
                   {label(text)}

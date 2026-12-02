@@ -6,7 +6,7 @@ import {rewardAvailable} from './loyalty/sales-evidence';
  */
 
 import * as loyaltyDb from './db_loyalty';
-import { getMerchantById, getOrderById } from './db';
+import { getOrderById, getPool, getPrimaryWhatsAppInstance } from './db';
 
 /**
  * Calculate points earned from an order
@@ -121,8 +121,7 @@ export async function sendRewardRedeemedNotification(params: {
 }
 
 /**
- * Handle loyalty points when order is completed
- * This should be called when order status changes to 'completed'
+ * Handle loyalty points when order is delivered/completed.
  */
 export async function handleOrderCompleted(orderId: number): Promise<void> {
   try {
@@ -132,9 +131,9 @@ export async function handleOrderCompleted(orderId: number): Promise<void> {
       return;
     }
 
-    // التحقق من أن الطلب مكتمل
-    if ((order.status as string) !== 'completed') {
-      console.log('[Loyalty] Order is not completed yet:', orderId);
+    // التحقق من أن الطلب تم تسليمه أو اكتماله
+    if (!['delivered', 'completed'].includes(order.status as string)) {
+      console.log('[Loyalty] Order is not delivered/completed yet:', orderId);
       return;
     }
 
@@ -151,24 +150,43 @@ export async function handleOrderCompleted(orderId: number): Promise<void> {
       return;
     }
 
-    // إرسال إشعار بالنقاط المكتسبة
-    await sendPointsEarnedNotification({
-      merchantId: order.merchantId,
-      customerPhone: order.customerPhone,
-      customerName: order.customerName || undefined,
-      points: result.points,
-      newBalance: result.newBalance,
-      orderId: order.id,
-    });
-
-    // إرسال إشعار بالترقية إذا حدثت
-    if (result.tierUpgraded && result.newTier) {
-      await sendTierUpgradeNotification({
-        merchantId: order.merchantId,
-        customerPhone: order.customerPhone,
-        customerName: order.customerName || undefined,
-        newTier: result.newTier,
-      });
+    // إرسال إشعار ولاء محكوم عبر القناة المعتمدة دون إعادة فتح المسارات المتقاعدة
+    try {
+      const instance = await getPrimaryWhatsAppInstance(order.merchantId);
+      if (instance && instance.status === 'active') {
+        const pool = await getPool();
+        const rawDigits = String(order.customerPhone || '').replace(/\D/g, '');
+        const { normalizeGccPhone } = await import('./payment/payment-link-policy');
+        const canonicalPhone = normalizeGccPhone(String(order.customerPhone || '')) ?? rawDigits;
+        let optedOut = false;
+        if (pool && (canonicalPhone || rawDigits)) {
+          const [optouts] = await pool.execute<any[]>(
+            'SELECT id FROM campaign_optouts WHERE merchant_id = ? AND customer_phone IN (?, ?) LIMIT 1',
+            [order.merchantId, canonicalPhone, rawDigits || canonicalPhone],
+          ).catch(() => [[]]);
+          optedOut = Array.isArray(optouts) && optouts.length > 0;
+        }
+        if (!optedOut && canonicalPhone) {
+          const { sendMerchantWhatsApp } = await import('./channels/whatsapp/service');
+          const greetingName = order.customerName ? `${order.customerName} ` : '';
+          const tierNote = result.tierUpgraded && result.newTier?.nameAr
+            ? `\n🏆 مبروك ترقيتك إلى مستوى: ${result.newTier.nameAr}!`
+            : '';
+          const delivery = await sendMerchantWhatsApp({
+            merchantId: order.merchantId,
+            instanceRecordId: instance.id,
+            idempotencyKey: `loyalty:points:${order.merchantId}:${order.id}`,
+            kind: 'text',
+            to: order.customerPhone,
+            text: `شكراً لك ${greetingName}💚\nتمت إضافة ${result.points} نقطة ولاء لطلبك #${order.id}.\nرصيدك الحالي: ${result.newBalance} نقطة.${tierNote}`,
+          });
+          if (!(delivery as { accepted?: boolean } | null)?.accepted) {
+            console.warn('[Loyalty] Governed loyalty WhatsApp message was not accepted for order:', order.id);
+          }
+        }
+      }
+    } catch (notifyError) {
+      console.warn('[Loyalty] Governed loyalty notification deferred:', notifyError);
     }
   } catch (error) {
     console.error('[Loyalty] Error handling order completion:', error);

@@ -45,6 +45,7 @@ function requirePositiveInteger(value: number, label: string): void {
 export async function reserveWhatsAppDisconnectAlert(input: {
   merchantId: number;
   instanceId: number;
+  allowInactive?: boolean;
 }): Promise<WhatsAppDisconnectAlertReservation | null> {
   requirePositiveInteger(input.merchantId, 'merchant');
   requirePositiveInteger(input.instanceId, 'WhatsApp instance');
@@ -55,13 +56,14 @@ export async function reserveWhatsAppDisconnectAlert(input: {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    const statusFilter = input.allowInactive ? "status IN ('active', 'inactive')" : "status = 'active'";
     try {
       await connection.execute(
         `INSERT INTO whatsapp_disconnect_incidents
           (merchant_id, instance_id, detected_at, alerts_sent, next_alert_at)
          SELECT merchant_id, id, NOW(3), 0, NOW(3)
            FROM whatsapp_instances
-          WHERE id = ? AND merchant_id = ? AND status = 'active'`,
+          WHERE id = ? AND merchant_id = ? AND ${statusFilter}`,
         [input.instanceId, input.merchantId],
       );
     } catch (error: any) {
@@ -80,7 +82,10 @@ export async function reserveWhatsAppDisconnectAlert(input: {
       [input.instanceId, input.merchantId],
     );
     const incident = (rows as any[])?.[0];
-    if (!incident) throw new Error('Disconnect incident reservation was not persisted');
+    if (!incident) {
+      await connection.commit();
+      return null;
+    }
 
     const alertsSent = Number(incident.alerts_sent || 0);
     const withinWindow = Number(incident.within_window) === 1;

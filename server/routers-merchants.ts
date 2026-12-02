@@ -468,9 +468,9 @@ export const merchantsRouter = router({
     // Sync Green API data (Admin only)
     syncGreenAPIData: adminProcedure
         .input(z.object({
-            merchantId: z.number(),
-            instanceId: z.string().min(1).max(50).regex(/^[a-zA-Z0-9]+$/), // SEC-R3-08
-            token: z.string().min(1).max(200), // SEC-R3-08
+            merchantId: z.number().int().positive(),
+            instanceId: z.string().min(1).max(50).regex(/^[a-zA-Z0-9]+$/).optional(), // SEC-R3-08
+            token: z.string().min(1).max(200).optional(), // SEC-R3-08
             syncChats: z.boolean().default(true),
             syncMessages: z.boolean().default(true),
             limit: z.number().min(1).max(500).default(100), // SEC-R3-08: bound limit
@@ -478,7 +478,7 @@ export const merchantsRouter = router({
         .mutation(async ({ input }) => {
             try {
                 const result = await syncGreenAPIData(
-                    input.merchantId.toString(),
+                    input.merchantId,
                     input.instanceId,
                     input.token,
                     {

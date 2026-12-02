@@ -16,6 +16,7 @@ export type WhatsAppSendRequest = {
   text?: string;
   mediaUrl?: string;
   fileName?: string;
+  quotedMessageId?: string;
   template?: {
     name: string;
     languageCode: string;

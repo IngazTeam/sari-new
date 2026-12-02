@@ -7,6 +7,7 @@ import { privacyHashExact } from "./accounts/privacy-hash";
 import { hashSessionId, isSessionId } from "./_core/session-security";
 import { hasPermission, type MerchantRole } from "./_core/permissions";
 import { buildPublicUrl } from "./utils/public-url";
+import { decryptSecret, encryptSecret } from "./security/secrets";
 
 export const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 export class SheetsOAuthError extends Error {
@@ -115,14 +116,18 @@ async function source(c: PoolConnection, merchantId: number) {
   const [configs] = await c.execute<any[]>(
     "SELECT id,clientId,clientSecret,is_enabled FROM google_oauth_settings ORDER BY id LIMIT 2 FOR SHARE"
   );
-  const config = configs[0];
+  const rawConfig = configs[0];
   if (
     configs.length !== 1 ||
-    Number(config.is_enabled) !== 1 ||
-    !config.clientId ||
-    !config.clientSecret
+    Number(rawConfig.is_enabled) !== 1 ||
+    !rawConfig.clientId ||
+    !rawConfig.clientSecret
   )
     throw new SheetsOAuthError("configuration");
+  const config = {
+    ...rawConfig,
+    clientSecret: decryptSecret(rawConfig.clientSecret),
+  };
   const redirectUri = buildPublicUrl("/api/auth/oauth/google/sheets/callback");
   const url = new URL(redirectUri);
   if (
@@ -315,7 +320,7 @@ export async function completeSheetsOAuth(
       [digest(input.state), input.userId, sessionHash(input)]
     );
     if (states.length !== 1) throw new SheetsOAuthError("invalid_state");
-    const json = JSON.stringify(credentials);
+    const json = encryptSecret(JSON.stringify(credentials));
     // A different Google account must never inherit the previous sheet or report schedule.
     if (current.integration)
       await c.execute(

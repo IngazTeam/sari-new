@@ -243,7 +243,7 @@ export default function TrySari() {
                         window.location.href = '/signup';
                       }}
                     >
-                      سجّل الآن مجاناً — 14 يوم تجربة
+                      سجّل الآن مجاناً — 7 أيام تجربة
                     </Button>
                     <Button
                       variant="ghost"

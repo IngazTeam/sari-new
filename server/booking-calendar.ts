@@ -25,6 +25,7 @@ import {
   enqueueBookingConfirmationNotice,
 } from "./booking-reschedule-notification";
 import { readBookingNoticeReview } from "./booking-notification-review";
+import { decryptSecret } from "./security/secrets";
 
 const fail = () => Error("Booking calendar requires fresh verified evidence");
 const positive = (v: number) => z.number().int().positive().safe().parse(v);
@@ -87,7 +88,9 @@ export async function readBookingCalendarGraph(
   if (integrations.length === 1)
     try {
       const i = integrations[0],
-        credentials = json(i.credentials);
+        credentials = json(
+          i.credentials ? decryptSecret(i.credentials) : i.credentials
+        );
       const calendarId = i.calendar_id || "primary";
       if (typeof calendarId === "string" && calendarId.length <= 255)
         target = {

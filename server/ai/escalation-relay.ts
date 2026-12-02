@@ -12,6 +12,11 @@ import type { MerchantDirectiveProof } from './merchant-directive-store';
 
 export type EscalationTransportGuard = { id: number; version: number; sourceMessageId: number; mode: 'alert' | 'relay' | 'exhaustion'; relayId?: number };
 const positive = (id: unknown): id is number => Number.isSafeInteger(id) && Number(id) > 0;
+const canonicalEscalationCustomer = (value: string | null | undefined): string | null => {
+  const raw = String(value || '').trim();
+  if (/^\d{5,30}@lid$/i.test(raw)) return raw.toLowerCase();
+  return normalizeCampaignPhone(raw);
+};
 const json = (value: any) => { try { return typeof value === 'string' ? JSON.parse(value) : value; } catch { return null; } };
 const alertKey = (merchant: number, id: number, level: number) => `escalation_alert:${merchant}:${id}:${level}`;
 const relayKey = (merchant: number, id: number) => `escalation_relay:${merchant}:${id}`;
@@ -34,7 +39,7 @@ export function merchantReplyText(payload: any): string | null {
 
 /** Durable waiting state, scoped to the current owner and retained customer history. */
 export async function hasOpenEscalation(merchantId: number, conversationId: number, customerPhone: string, memoryHistoryCutoff = 0): Promise<boolean> {
-  if (![merchantId, conversationId].every(positive) || !normalizeCampaignPhone(customerPhone)) return false;
+  if (![merchantId, conversationId].every(positive) || !canonicalEscalationCustomer(customerPhone)) return false;
   const pool = await getPool(); if (!pool) throw new Error('Escalation storage unavailable');
   const [rows] = await pool.execute<any[]>(`SELECT e.id FROM sari_escalation_queue e
     JOIN conversations c ON c.id=e.conversation_id AND c.merchantId=e.merchant_id
@@ -49,7 +54,7 @@ export async function hasOpenEscalation(merchantId: number, conversationId: numb
 
 export async function createSourcedEscalation(data: { merchantId: number; conversationId: number; customerPhone: string;
   incomingMessageId?: number; customerName?: string; question: string; botResponse?: string; priority?: string }) {
-  if (![data.merchantId, data.conversationId, data.incomingMessageId].every(positive) || !normalizeCampaignPhone(data.customerPhone)) return null;
+  if (![data.merchantId, data.conversationId, data.incomingMessageId].every(positive) || !canonicalEscalationCustomer(data.customerPhone)) return null;
   return checkoutTransaction(async c => {
     const [rows] = await c.execute<any[]>(`SELECT c.handoff_version FROM conversations c JOIN messages m ON m.conversationId=c.id
       WHERE c.id=? AND c.merchantId=? AND c.customerPhone=? AND c.human_takeover=0 AND m.id=? AND m.direction='incoming'
@@ -82,11 +87,11 @@ export async function canDispatchEscalation(pool: Pick<Pool, 'execute'>, input: 
   [g.id, input.merchantId, g.sourceMessageId]);
   const e = rows[0];
   if (rows.length !== 1 || e.live_version !== g.version || e.last_incoming !== g.sourceMessageId
-    || normalizeCampaignPhone(e.customerPhone) !== normalizeCampaignPhone(e.customer_phone)) return false;
+    || canonicalEscalationCustomer(e.customerPhone) !== canonicalEscalationCustomer(e.customer_phone)) return false;
   const { isPhoneInEscalationChain } = await import('./smart-escalation');
   if (g.mode === 'relay') {
     if (!positive(g.relayId) || !e.human_takeover || input.idempotencyKey !== relayKey(input.merchantId, g.id)
-      || normalizeCampaignPhone(input.to) !== normalizeCampaignPhone(e.customerPhone)) return false;
+      || canonicalEscalationCustomer(input.to) !== canonicalEscalationCustomer(e.customerPhone)) return false;
     const [relays] = await pool.execute<any[]>(`SELECT * FROM sales_escalation_relays WHERE id=? AND merchant_id=? AND escalation_id=?
       AND ownership_version=? AND status='reserved' AND instance_id=?`, [g.relayId, input.merchantId, g.id, g.version, input.instanceRecordId ?? 0]);
     if(relays.length!==1||input.text!==relays[0].reply_text)return false;
@@ -100,9 +105,9 @@ export async function canDispatchEscalation(pool: Pick<Pool, 'execute'>, input: 
   const [relays] = await pool.execute<any[]>('SELECT id FROM sales_escalation_relays WHERE merchant_id=? AND escalation_id=?', [input.merchantId, g.id]);
   if (relays.length) return false;
   if (g.mode === 'exhaustion') return input.idempotencyKey === `escalation_exhaustion:${input.merchantId}:${g.id}`
-    && normalizeCampaignPhone(input.to) === normalizeCampaignPhone(e.customerPhone);
+    && canonicalEscalationCustomer(input.to) === canonicalEscalationCustomer(e.customerPhone);
   return g.mode === 'alert' && new RegExp(`^escalation_alert:${input.merchantId}:${g.id}:[0-4]$`).test(input.idempotencyKey)
-    && normalizeCampaignPhone(input.to) !== normalizeCampaignPhone(e.customerPhone)
+    && canonicalEscalationCustomer(input.to) !== canonicalEscalationCustomer(e.customerPhone)
     && await isPhoneInEscalationChain(input.merchantId, input.to);
 }
 

@@ -193,7 +193,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
       ).toMatchObject({
         tone: "professional",
         welcome_message: "",
-        auto_reply_enabled: 0,
+        auto_reply_enabled: 1,
       });
       expect(
         (
@@ -365,7 +365,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
       ]);
       await expect(review()).rejects.toThrow("SETUP_REPAIR_REQUIRED");
     });
-    it("creates absent draft and assistant rows with automatic reply disabled", async () => {
+    it("creates absent draft and assistant rows with automatic reply enabled", async () => {
       await q("DELETE FROM bot_settings WHERE merchant_id=?", [
         owner.merchantId,
       ]);
@@ -380,7 +380,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
             [owner.merchantId]
           )
         )[0].auto_reply_enabled
-      ).toBe(0);
+      ).toBe(1);
       expect(
         (
           await q(
@@ -513,6 +513,39 @@ describe.skipIf(!process.env.DATABASE_URL)(
           owner.merchantId,
         ])
       ).toHaveLength(1);
+    });
+    it("activates a pending merchant only when an active or valid trial subscription exists", async () => {
+      await q("UPDATE merchants SET status='pending' WHERE id=?", [
+        owner.merchantId,
+      ]);
+      await q(
+        "INSERT INTO merchant_subscriptions (merchant_id, status, trial_ends_at, billing_cycle) VALUES (?, 'trial', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY), 'monthly')",
+        [owner.merchantId]
+      );
+      await complete(await request());
+      expect(
+        (
+          await q("SELECT status FROM merchants WHERE id=?", [
+            owner.merchantId,
+          ])
+        )[0].status
+      ).toBe("active");
+    });
+    it("keeps a pending merchant pending when no valid active or trial subscription exists", async () => {
+      await q("UPDATE merchants SET status='pending' WHERE id=?", [
+        owner.merchantId,
+      ]);
+      await q("DELETE FROM merchant_subscriptions WHERE merchant_id=?", [
+        owner.merchantId,
+      ]);
+      await complete(await request());
+      expect(
+        (
+          await q("SELECT status FROM merchants WHERE id=?", [
+            owner.merchantId,
+          ])
+        )[0].status
+      ).toBe("pending");
     });
   }
 );

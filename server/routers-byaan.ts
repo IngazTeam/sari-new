@@ -86,6 +86,46 @@ function parseEnrolledCourseNames(value: unknown): string[] {
   }
 }
 
+async function readByaanTelemetrySummary(merchantId: number) {
+  const pool = await getPool();
+  if (!pool) {
+    return {
+      conversions: { total: 0, completed: 0 },
+      crmOutbox: { pending: 0, delivered: 0, failed: 0 },
+    };
+  }
+  const [[convRows], [outboxRows]] = await Promise.all([
+    pool.execute<any[]>(
+      `SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed
+         FROM sari_conversions
+        WHERE merchant_id = ?`,
+      [merchantId],
+    ).catch(() => [[{ total: 0, completed: 0 }]]),
+    pool.execute<any[]>(
+      `SELECT
+         SUM(CASE WHEN status = 'pending' AND error_code IS NULL THEN 1 ELSE 0 END) AS pending,
+         SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
+         SUM(CASE WHEN status = 'failed' OR (status = 'pending' AND error_code IS NOT NULL) THEN 1 ELSE 0 END) AS failed
+         FROM byaan_crm_outbox
+        WHERE merchant_id = ?`,
+      [merchantId],
+    ).catch(() => [[{ pending: 0, delivered: 0, failed: 0 }]]),
+  ]);
+  const conv = (Array.isArray(convRows) ? convRows[0] : undefined) ?? {};
+  const outbox = (Array.isArray(outboxRows) ? outboxRows[0] : undefined) ?? {};
+  return {
+    conversions: {
+      total: Number(conv.total || 0),
+      completed: Number(conv.completed || 0),
+    },
+    crmOutbox: {
+      pending: Number(outbox.pending || 0),
+      delivered: Number(outbox.delivered || 0),
+      failed: Number(outbox.failed || 0),
+    },
+  };
+}
+
 // ═══════════════════════════════════════════════════════════════
 // Router
 // ═══════════════════════════════════════════════════════════════
@@ -127,10 +167,11 @@ export const byaanRouter = router({
     catch { throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'تعذر قراءة سجل عمليات بيان' }); }
   }),
 
-  // ── Get connection status + sync stats ──
+  // ── Get connection status + sync stats + conversion/outbox telemetry ──
   getStatus: merchantProcedure.query(async ({ ctx }) => dashboardGuard(async () => {
     const workspace = await readByaanConnectionWorkspace(ctx.user.id, ctx.merchantId);
     const connected = workspace.managedContent && !!workspace.verifiedAt && ['configured', 'syncing', 'paused', 'error'].includes(workspace.state);
+    const telemetry = await readByaanTelemetrySummary(ctx.merchantId);
     return {
       actorId: ctx.user.id, merchantId: ctx.merchantId,
       connected, verificationPending: workspace.state === 'pending_verification',
@@ -142,7 +183,13 @@ export const byaanRouter = router({
         isActive: connected,
       } : undefined,
       stats: { trainees: workspace.counts.activeTrainees, faqs: workspace.counts.activeFaqs, courses: workspace.counts.catalog, sitePages: workspace.counts.sitePages },
+      telemetry,
     };
+  })),
+
+  getTelemetrySummary: permissionProcedure('orders.manage').query(async ({ ctx }) => dashboardGuard(async () => {
+    await readByaanConnectionWorkspace(ctx.user.id, ctx.merchantId);
+    return await readByaanTelemetrySummary(ctx.merchantId);
   })),
 
   // ── Get trainees list ──

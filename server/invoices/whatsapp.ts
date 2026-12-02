@@ -1,12 +1,12 @@
 /**
  * WhatsApp Invoice Delivery Module
- * 
- * Send invoices via WhatsApp with PDF attachment
+ *
+ * Send invoices via WhatsApp with PDF attachment (with safe text fallback)
  */
 
 import { Invoice } from '../../drizzle/schema';
 import { generateInvoicePDF } from './generator';
-import { sendImageMessage, sendTextMessage } from '../whatsapp';
+import { sendMerchantWhatsApp } from '../channels/whatsapp/service';
 import {
   createInvoice,
   getInvoiceById,
@@ -24,83 +24,99 @@ export async function sendInvoiceViaWhatsApp(
 ): Promise<{ success: boolean; error?: string }> {
   try {
     console.log(`[Invoice WhatsApp] Sending invoice ${invoiceId} to ${customerPhone}...`);
-    
+
     // Get invoice from database
     const invoice = await getInvoiceById(invoiceId);
-    
+
     if (!invoice) {
       return {
         success: false,
         error: 'Invoice not found',
       };
     }
-    
+
     // Generate PDF if not already generated
     let pdfUrl = invoice.pdfUrl;
-    
+
     if (!pdfUrl) {
       console.log(`[Invoice WhatsApp] Generating PDF for invoice ${invoiceId}...`);
       const pdfResult = await generateInvoicePDF(invoice);
-      
-      if (!pdfResult) {
-        return {
-          success: false,
-          error: 'Failed to generate PDF',
-        };
+
+      if (pdfResult) {
+        pdfUrl = pdfResult.pdfUrl;
+
+        // Update invoice with PDF URL
+        await updateInvoice(invoiceId, {
+          pdfPath: pdfResult.pdfPath,
+          pdfUrl: pdfResult.pdfUrl,
+        });
       }
-      
-      pdfUrl = pdfResult.pdfUrl;
-      
-      // Update invoice with PDF URL
-      await updateInvoice(invoiceId, {
-        pdfPath: pdfResult.pdfPath,
-        pdfUrl: pdfResult.pdfUrl,
-      });
     }
-    
+
     // Get merchant info
     const merchant = await getMerchantById(invoice.merchantId);
-    
+
     if (!merchant) {
       return {
         success: false,
         error: 'Merchant not found',
       };
     }
-    
-    // Send introductory message
+
     const introMessage = generateInvoiceMessage(invoice, merchant.businessName);
-    await sendTextMessage(customerPhone, introMessage);
-    
-    // Small delay before sending file
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    
-    // Send PDF file as image (WhatsApp limitation)
-    // Note: For actual PDF sending, we need to use document API
-    // For now, we'll send the PDF URL in the message
-    const pdfMessage = `📄 يمكنك تحميل الفاتورة من الرابط التالي:\n${pdfUrl}`;
-    const fileResult = await sendTextMessage(customerPhone, pdfMessage);
-    
-    if (!fileResult.success) {
+    const safeFileName = `${invoice.invoiceNumber || `invoice-${invoice.id}`}`.replace(/[^a-zA-Z0-9._-]/g, '_') + '.pdf';
+
+    let delivered = false;
+    let deliveryError: string | undefined;
+
+    if (pdfUrl) {
+      const docResult = await sendMerchantWhatsApp({
+        merchantId: invoice.merchantId,
+        to: customerPhone,
+        kind: 'document',
+        mediaUrl: pdfUrl,
+        fileName: safeFileName,
+        text: introMessage.slice(0, 1024),
+        idempotencyKey: `invoice_delivery:${invoice.merchantId}:${invoice.id}:doc`,
+      });
+      delivered = docResult.accepted;
+      deliveryError = docResult.errorCode;
+    }
+
+    if (!delivered) {
+      const fallbackText = pdfUrl
+        ? `${introMessage}\n\n📄 يمكنك تحميل الفاتورة من الرابط التالي:\n${pdfUrl}`
+        : introMessage;
+      const textResult = await sendMerchantWhatsApp({
+        merchantId: invoice.merchantId,
+        to: customerPhone,
+        kind: 'text',
+        text: fallbackText.slice(0, 4096),
+        idempotencyKey: `invoice_delivery:${invoice.merchantId}:${invoice.id}:text`,
+      });
+      delivered = textResult.accepted;
+      deliveryError = textResult.errorCode || deliveryError;
+    }
+
+    if (!delivered) {
       return {
         success: false,
-        error: fileResult.error || 'Failed to send file',
+        error: deliveryError || 'Failed to send invoice',
       };
     }
-    
+
     // Update invoice status to 'sent' if it was 'draft'
     if (invoice.status === 'draft') {
       await updateInvoice(invoiceId, {
         status: 'sent',
       });
     }
-    
+
     console.log(`[Invoice WhatsApp] Invoice ${invoiceId} sent successfully to ${customerPhone}`);
-    
+
     return {
       success: true,
     };
-    
   } catch (error: any) {
     console.error('[Invoice WhatsApp] Error sending invoice:', error.message);
     return {
@@ -116,12 +132,12 @@ export async function sendInvoiceViaWhatsApp(
 function generateInvoiceMessage(invoice: Invoice, businessName: string): string {
   const amount = (invoice.amount / 100).toFixed(2);
   const currency = invoice.currency.toUpperCase();
-  
+
   let message = `📄 *فاتورة من ${businessName}*\n\n`;
   message += `رقم الفاتورة: ${invoice.invoiceNumber}\n`;
   message += `المبلغ: ${amount} ${currency}\n`;
   message += `الحالة: ${getStatusArabic(invoice.status)}\n\n`;
-  
+
   if (invoice.status === 'paid') {
     message += `✅ تم الدفع بنجاح\n`;
     message += `شكراً لتعاملكم معنا! 🙏`;
@@ -129,7 +145,7 @@ function generateInvoiceMessage(invoice: Invoice, businessName: string): string 
     message += `⏳ في انتظار الدفع\n`;
     message += `يرجى مراجعة الفاتورة المرفقة`;
   }
-  
+
   return message;
 }
 
@@ -154,23 +170,18 @@ export async function sendOrderInvoice(
 ): Promise<{ success: boolean; error?: string }> {
   try {
     console.log(`[Invoice WhatsApp] Sending invoice for order ${orderId}...`);
-    
+
     // Get order
     const order = await getOrderById(orderId);
-    
+
     if (!order) {
       return {
         success: false,
         error: 'Order not found',
       };
     }
-    
-    // Check if invoice already exists for this order
-    // For now, we'll create a new invoice each time
-    // TODO: Add metadata field to invoices table to track orderId
-    
+
     // Create new invoice for the order
-    // Note: paymentId is required, using orderId as placeholder
     const invoice = await createInvoice({
       merchantId: order.merchantId,
       paymentId: orderId, // Using orderId as placeholder
@@ -179,17 +190,16 @@ export async function sendOrderInvoice(
       currency: 'SAR',
       status: 'draft',
     });
-    
+
     if (!invoice) {
       return {
         success: false,
         error: 'Failed to create invoice',
       };
     }
-    
+
     // Send invoice via WhatsApp
     return await sendInvoiceViaWhatsApp(invoice.id, order.customerPhone);
-    
   } catch (error: any) {
     console.error('[Invoice WhatsApp] Error sending order invoice:', error.message);
     return {

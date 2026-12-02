@@ -7,6 +7,7 @@ import { getPool } from '../db/connection';
 import { stageInteraction, finishInteractionDelivery } from '../ai/interaction-jobs';
 import { ReplyReservationConflict, ordinaryReplyDigest } from '../ai/reply-reservation';
 import { assertReplyMediaProvenance } from './reply-media-provenance';
+import { splitIntoHumanBubbles } from './human-presence';
 
 export type ReplyPlan = {
   version: 1 | 2;
@@ -21,14 +22,27 @@ export function buildReplyPlan(input: {
   merchantId: number; instanceId: number; providerAccount: string; eventId: string;
   conversationId: number; incomingMessageId?: number; to: string; text: string; welcome?: string;
   ownershipVersion?: number;
-  media?: Array<{ promotionGuard?: SendMerchantWhatsAppInput['promotionGuard']; type: 'image' | 'document'; url: string; caption?: string; fileName?: string }>;
+  humanMultiBubble?: boolean;
+  quotedMessageId?: string;
+  media?: Array<{ promotionGuard?: SendMerchantWhatsAppInput['promotionGuard']; type: 'image' | 'document' | 'audio'; url: string; caption?: string; fileName?: string }>;
 }): ReplyPlan {
   const effects: SendMerchantWhatsAppInput[] = [];
-  const add = (name: string, request: Pick<SendMerchantWhatsAppInput, 'kind' | 'text' | 'mediaUrl' | 'fileName' | 'promotionGuard'>) => {
-    effects.push({ ...request, to: input.to, merchantId: input.merchantId, instanceRecordId: input.instanceId,
+  let quotedApplied = false;
+  const add = (
+    name: string,
+    request: Pick<SendMerchantWhatsAppInput, 'kind' | 'text' | 'mediaUrl' | 'fileName' | 'promotionGuard'>,
+    allowQuote = false,
+  ) => {
+    const quoteField = allowQuote && input.quotedMessageId && !quotedApplied
+      ? { quotedMessageId: input.quotedMessageId }
+      : {};
+    if (allowQuote && input.quotedMessageId && !quotedApplied) {
+      quotedApplied = true;
+    }
+    effects.push({ ...request, ...quoteField, to: input.to, merchantId: input.merchantId, instanceRecordId: input.instanceId,
       idempotencyKey: request.promotionGuard?whatsAppEventEffectKey(input.merchantId, input.providerAccount, input.eventId, name).replace('event:v1:','promotion:v1:'):whatsAppEventEffectKey(input.merchantId, input.providerAccount, input.eventId, name) });
   };
-  const addText = (name: string, text: string) => {
+  const addText = (name: string, text: string, allowQuote = false) => {
     if (!text.trim()) return;
     let offset = 0;
     let index = 0;
@@ -36,15 +50,24 @@ export function buildReplyPlan(input: {
       let end = Math.min(offset + 4096, text.length);
       // Never split the UTF-16 surrogate pair of an emoji between messages.
       if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-      add(index === 0 ? name : `${name}_${index}`, { kind: 'text', text: text.slice(offset, end) });
+      add(index === 0 ? name : `${name}_${index}`, { kind: 'text', text: text.slice(offset, end) }, allowQuote && index === 0);
       offset = end; index++;
     }
   };
-  addText('welcome', input.welcome || '');
-  addText('reply', input.text);
+  addText('welcome', input.welcome || '', false);
+  const bubbles = input.humanMultiBubble ? splitIntoHumanBubbles(input.text) : [input.text];
+  if (bubbles.length > 1) {
+    bubbles.forEach((bubble, idx) => {
+      addText(idx === 0 ? 'reply' : `reply_b${idx}`, bubble, idx === 0);
+    });
+  } else {
+    addText('reply', bubbles[0] ?? input.text, true);
+  }
   for (const [index, media] of Array.from((input.media || []).entries())) {
-    add(`media_${index}`, { kind: media.type === 'image' ? 'image' : 'document',
-      mediaUrl: media.url, text: media.caption, fileName: media.fileName,...media.promotionGuard?{promotionGuard:media.promotionGuard}:{} });
+    const kind = media.type === 'image' ? 'image' : media.type === 'audio' ? 'audio' : 'document';
+    const fileName = kind === 'audio' ? (media.fileName || 'voice-reply.ogg') : media.fileName;
+    add(`media_${index}`, { kind,
+      mediaUrl: media.url, text: media.caption, fileName,...media.promotionGuard?{promotionGuard:media.promotionGuard}:{} }, !quotedApplied);
   }
   if (!effects.length) throw new Error('Empty reply plan');
   const context=currentInboundExecution();
@@ -68,7 +91,18 @@ export async function humanOwnsConversation(merchantId: number, conversationId: 
   return active.length > 0;
 }
 
-export async function dispatchReplyPlan(plan: ReplyPlan, delayMs = 0): Promise<'sent' | 'human_takeover' | 'reply_reserved'> {
+export type ReplyDispatchOptions = {
+  humanPacing?: boolean;
+  onBeforeBubble?: () => Promise<void> | void;
+};
+
+export async function dispatchReplyPlan(
+  plan: ReplyPlan,
+  delayMsOrOptions: number | ReplyDispatchOptions = 0,
+  maybeOptions?: ReplyDispatchOptions,
+): Promise<'sent' | 'human_takeover' | 'reply_reserved'> {
+  const delayMs = typeof delayMsOrOptions === 'number' ? delayMsOrOptions : 0;
+  const options = typeof delayMsOrOptions === 'object' ? delayMsOrOptions : maybeOptions;
   await persistInboundReplyPlan(plan);
   try { await stageInteraction(plan); }
   catch (error) { if (error instanceof ReplyReservationConflict) return 'reply_reserved'; throw error; }
@@ -79,7 +113,17 @@ export async function dispatchReplyPlan(plan: ReplyPlan, delayMs = 0): Promise<'
   }
   const delay = Math.max(0, Math.min(60_000, delayMs));
   if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-  for (const effect of plan.effects) {
+  const textEffectCount = plan.effects.filter(e => e.kind === 'text').length;
+  const allowInterBubblePacing = delay > 0 || Boolean(options?.humanPacing);
+  for (let i = 0; i < plan.effects.length; i++) {
+    const effect = plan.effects[i];
+    if (i > 0 && allowInterBubblePacing && textEffectCount > 1 && effect.kind === 'text') {
+      if (options?.onBeforeBubble) {
+        await Promise.resolve(options.onBeforeBubble()).catch(() => undefined);
+      }
+      const interBubbleMs = 1500 + Math.floor(Math.random() * 1001);
+      await new Promise(resolve => setTimeout(resolve, interBubbleMs));
+    }
     const context = currentInboundExecution();
     if (context) await context.assertOwned();
     if (await humanOwnsConversation(effect.merchantId, plan.conversationId)) {

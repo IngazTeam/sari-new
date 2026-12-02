@@ -10,7 +10,7 @@ import {
   markReferralRewardGiven,
   updateReferralStatus,
 } from '../db';
-import { sendTextMessage } from '../whatsapp';
+import { sendMerchantWhatsApp } from '../channels/whatsapp/service';
 import { createDiscountCode, generateDiscountMessage } from './discount-system';
 import { randomInt } from 'node:crypto';
 
@@ -220,7 +220,13 @@ export async function rewardReferrer(
       expiresAt
     );
 
-    await sendTextMessage(referrerPhone, message);
+    await sendMerchantWhatsApp({
+      merchantId,
+      to: referrerPhone,
+      kind: 'text',
+      text: message,
+      idempotencyKey: `referral_reward:${merchantId}:${referralCodeId}`,
+    });
 
     console.log(`[Referral System] Rewarded ${referrerPhone} with discount code ${result.code.code}`);
 

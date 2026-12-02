@@ -6,10 +6,15 @@
 import { google } from './google-api-clients';
 import { getGoogleOAuthSettings } from '../db';
 import { calendarTimestamp } from '../calendar-evidence';
+import { decryptSecret } from '../security/secrets';
 
 // OAuth2 Configuration
 const SCOPES = ['https://www.googleapis.com/auth/calendar'];
-const REDIRECT_URI = process.env.GOOGLE_CALENDAR_REDIRECT_URI || 'http://localhost:3000/api/auth/oauth/google/calendar/callback';
+const REDIRECT_URI =
+  process.env.GOOGLE_CALENDAR_REDIRECT_URI ||
+  (process.env.APP_URL
+    ? `${process.env.APP_URL.replace(/\/+$/, '')}/api/auth/oauth/google/calendar/callback`
+    : 'http://localhost:3000/api/auth/oauth/google/calendar/callback');
 
 /**
  * Create OAuth2 client

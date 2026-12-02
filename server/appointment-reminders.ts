@@ -25,6 +25,7 @@ import {
   contextualReminderTargetMatches,
   hasContextualAppointmentReminderProof,
 } from './appointment-reminder-context';
+import { decryptSecret } from "./security/secrets";
 
 const parse = (value: any) => {
   try {
@@ -204,7 +205,11 @@ async function appointmentTerms(
       [calendar.integration, merchantId]
     );
     const integration = integrations[0],
-      credentials = parse(integration?.credentials),
+      credentials = parse(
+        integration?.credentials
+          ? decryptSecret(integration.credentials)
+          : integration?.credentials
+      ),
       identity = credentials?.refresh_token || credentials?.access_token;
     if (
       typeof identity !== "string" ||

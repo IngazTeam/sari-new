@@ -12,6 +12,7 @@ import {
 } from "./appointment-booking";
 import { assertRuntimeSchema } from "./db/schema-readiness";
 import { databaseTimeEpoch } from "./db/time";
+import { decryptSecret } from "./security/secrets";
 
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -82,7 +83,11 @@ async function graph(
     identity: string | null = null;
   if (integrations.length === 1) {
     try {
-      credentials = JSON.parse(integrations[0].credentials || "{}");
+      credentials = JSON.parse(
+        (integrations[0].credentials
+          ? decryptSecret(integrations[0].credentials)
+          : integrations[0].credentials) || "{}"
+      );
       identity = calendarIdentity(credentials);
       integration = integrations[0];
     } catch {

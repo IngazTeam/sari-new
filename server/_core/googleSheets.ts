@@ -12,6 +12,7 @@ import {
 } from '../db';
 
 import { buildPublicUrl } from '../utils/public-url';
+import { decryptSecret } from '../security/secrets';
 
 /**
  * إنشاء OAuth2 client

@@ -6,8 +6,11 @@ import {selectSalesCart} from './cart-sales-evidence';
 import {
   getAbandonedCartsByMerchantId,
   getDiscountCodesByMerchantId,
+  getOrdersByCustomerPhone,
+  getProductsByMerchantId,
 } from '../db';
-import type { SalesArsenal } from './sales-arsenal';
+import { buildCrossSellSuggestions, type SalesArsenal } from './sales-arsenal';
+import { filterProductsAvailableForSale } from './product-availability';
 import { selectSalesDiscounts } from './sales-offer-evidence';
 
 /** Fresh customer-specific facts on every turn. Mutable offers and loyalty are never session authority. */
@@ -23,8 +26,8 @@ export async function loadLightweightArsenal(
     loyaltyTier: null,
     availableRewards: [],
     abandonedCart: null,
-    bestSellers: [],       // Not loaded in light mode — comes from session
-    totalProducts: 0,      // Not loaded in light mode
+    bestSellers: [],
+    totalProducts: 0,
     crossSellSuggestions: [],
     upcomingBookings: [],
     availableServices: [],
@@ -50,6 +53,31 @@ export async function loadLightweightArsenal(
     // 3. Loyalty points (lightweight — points and tier only)
     Object.assign(arsenal,await loadLoyaltySalesEvidence(merchantId,customerPhone));
   } catch { /* loyalty may not be set up */ }
+
+  try {
+    // 4. Active best-sellers & cross-sell suggestions (safe fallback to [])
+    const products = filterProductsAvailableForSale(await getProductsByMerchantId(merchantId));
+    arsenal.totalProducts = products.length;
+    arsenal.bestSellers = products
+      .slice(0, 3)
+      .map((p: any) => ({ name: p.name, price: p.priceUnit === 'minor' ? p.price / 100 : 0 }));
+    if (products.length > 0) {
+      try {
+        const recentOrders = await getOrdersByCustomerPhone(merchantId, customerPhone, 3);
+        const purchasedNames = (recentOrders || []).flatMap((o: any) => {
+          try {
+            const items = typeof o.items === 'string' ? JSON.parse(o.items) : o.items;
+            return Array.isArray(items) ? items.map((i: any) => i?.name || i?.productName).filter(Boolean) : [];
+          } catch {
+            return [];
+          }
+        });
+        if (purchasedNames.length > 0) {
+          arsenal.crossSellSuggestions = buildCrossSellSuggestions(purchasedNames, products);
+        }
+      } catch { /* silent */ }
+    }
+  } catch { /* silent */ }
 
   return arsenal;
 }

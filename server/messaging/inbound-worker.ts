@@ -1,8 +1,13 @@
 import { assertInboundSchema, claimInbound, executeInbound, recoverExpiredInbound } from './inbound-jobs';
 import { inboundConcurrency, startInboundPump } from './inbound-pump';
 
+export function isPrimaryInboundWorker(): boolean {
+  return !process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0';
+}
+
 export async function startInboundWorker() {
   const concurrency = inboundConcurrency();
+  const primaryWorker = isPrimaryInboundWorker();
   await assertInboundSchema();
   const stops:Array<()=>Promise<void>>=[];
   const stopChildren=async()=>{
@@ -19,12 +24,14 @@ export async function startInboundWorker() {
     const { startSalesOfferReconciliationWorker } = await import('../ai/sales-offer-reconciliation');
     const stopOfferReconciliation = await startSalesOfferReconciliationWorker();
     stops.push(stopOfferReconciliation);
-    const { startBookingNotificationWorker } = await import('../booking-reschedule-notification');
-    const stopBookingNotifications = await startBookingNotificationWorker();
-    stops.push(stopBookingNotifications);
-    const { startAppointmentReminderWorker } = await import('../appointment-reminders');
-    const stopAppointmentReminders = await startAppointmentReminderWorker();
-    stops.push(stopAppointmentReminders);
+    if (primaryWorker) {
+      const { startBookingNotificationWorker } = await import('../booking-reschedule-notification');
+      const stopBookingNotifications = await startBookingNotificationWorker();
+      stops.push(stopBookingNotifications);
+      const { startAppointmentReminderWorker } = await import('../appointment-reminders');
+      const stopAppointmentReminders = await startAppointmentReminderWorker();
+      stops.push(stopAppointmentReminders);
+    }
     const { startLearningRecoveryWorker } = await import('../ai/learning-analysis-recovery');
     const stopLearningRecovery = await startLearningRecoveryWorker();
     stops.push(stopLearningRecovery);
@@ -36,8 +43,10 @@ export async function startInboundWorker() {
     stops.push(await startSalesGenerationRecoveryWorker());
     const { startSalesReplyRecoveryWorker } = await import('../ai/sales-reply-recovery');
     stops.push(await startSalesReplyRecoveryWorker());
-    const { startOrdinaryReplyUsageRecoveryWorker } = await import('../ai/ordinary-reply-usage');
-    stops.push(await startOrdinaryReplyUsageRecoveryWorker());
+    if (primaryWorker) {
+      const { startOrdinaryReplyUsageRecoveryWorker } = await import('../ai/ordinary-reply-usage');
+      stops.push(await startOrdinaryReplyUsageRecoveryWorker());
+    }
     const { startSalesPaymentAttributionWorker } = await import('../ai/sales-payment-attribution');
     stops.push(await startSalesPaymentAttributionWorker());
     const { startSalesOrderAttributionWorker } = await import('../ai/sales-order-attribution');
@@ -52,6 +61,7 @@ export async function startInboundWorker() {
     const stopPump = startInboundPump({
       concurrency,
       maintain: async () => {
+        if (!primaryWorker) return;
         await recoverExpiredInbound();
         if (Date.now() >= nextRetentionAt) {
           const { purgeCompletedInboundPayloads } = await import('./retention');

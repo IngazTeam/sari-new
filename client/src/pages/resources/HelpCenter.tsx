@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "wouter";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -66,7 +67,7 @@ export default function HelpCenter() {
         },
         {
           q: "ما هي المتطلبات الأساسية؟",
-          a: "تحتاج إلى حساب متجر وبيانات منتجات أو خدمات، وقناة WhatsApp مناسبة لمسارك. قد تتطلب Meta موافقة وإعداد WABA، بينما مسار QR القديم للبيتا له قيود تشغيل مختلفة."
+          a: "تحتاج إلى حساب متجر وبيانات منتجات أو خدمات، ورقم واتساب بزنس لربطه عبر مزود Green API المعتمد في المنصة (مسح رمز QR)، مع الالتزام بسياسات واتساب."
         }
       ]
     },
@@ -75,7 +76,7 @@ export default function HelpCenter() {
       questions: [
         {
           q: "كيف أربط حساب واتساب الخاص بي؟",
-          a: "انتقل إلى إعداد واتساب واختر المسار المتاح لحسابك. الربط الرسمي يستخدم Meta Embedded Signup عند اعتماده، ومسار QR القديم مخصص للبيتا ولا يعني أن الرقم معتمد من Meta. لا تعتبر القناة جاهزة حتى تعرض لوحة الإعداد حالتها الفعلية."
+          a: "انتقل إلى صفحة أرقام واتساب في لوحة التاجر وقدّم طلب ربط عبر Green API. بعد الموافقة على الطلب، امسح رمز QR من تطبيق واتساب (الأجهزة المرتبطة ← ربط جهاز)؛ ولا تعتبر القناة جاهزة حتى تعرض لوحة الإعداد حالة الاتصال الفعلية."
         },
         {
           q: "هل يمكنني استخدام رقم واتساب الشخصي؟",
@@ -83,7 +84,7 @@ export default function HelpCenter() {
         },
         {
           q: "ماذا لو انقطع الاتصال؟",
-          a: "تعرض لوحة القناة آخر حالة اتصال معروفة. عند الانقطاع اختبر الاتصال واتبع إجراء إعادة الربط الخاص بالمزود؛ لا تستخدم QR لمسار Meta، ولا تفترض وصول تنبيه ما لم يكن مفعّلًا ومثبتًا في حسابك."
+          a: "تعرض لوحة القناة آخر حالة اتصال معروفة في ساري. عند انقطاع جلسة Green API، استخدم إجراء التحقق أو افتح رمز QR لإعادة الربط، ولا تفترض وصول تنبيه ما لم يكن مفعّلًا ومثبتًا في حسابك."
         }
       ]
     },
@@ -113,11 +114,11 @@ export default function HelpCenter() {
         },
         {
           q: "كم عدد الرسائل التي يمكنني إرسالها؟",
-          a: "يعتمد ذلك على باقتك: الباقة الأساسية (500 رسالة/شهر)، الاحترافية (2000 رسالة/شهر)، المؤسسات (10000 رسالة/شهر)."
+          a: "تعتمد حدود المحادثات والرسائل الشهرية على الباقة النشطة لحسابك كما هي منشورة في صفحة التسعير (Pricing) وتظهر حدودها الفعلية في لوحة المتجر."
         },
         {
           q: "هل يمكنني جدولة الحملات؟",
-          a: "بالتأكيد! يمكنك جدولة حملاتك لتُرسل في أوقات محددة. ساري أيضاً تضيف تأخيراً عشوائياً بين الرسائل (3-6 ثواني) لتبدو طبيعية أكثر."
+          a: "بالتأكيد! يمكنك جدولة حملاتك لتُرسل في أوقات محددة، مع تطبيق فواصل زمنية متدرجة تحاكي الإرسال البشري الطبيعي دون أن يعني ذلك ضمانًا بعدم التقييد أو الحظر من واتساب."
         }
       ]
     },
@@ -269,10 +270,16 @@ export default function HelpCenter() {
               <p className="text-muted-foreground mb-8">{t('helpCenter.auto_7')}</p>
               
               <div className="flex gap-4 justify-center">
-                <Button size="lg" className="bg-primary hover:bg-primary/90">
-                  <MessageCircle className="ml-2 h-5 w-5" />{t('helpCenter.auto_8')}</Button>
-                <Button size="lg" variant="outline">
-                  <Book className="ml-2 h-5 w-5" />{t('helpCenter.auto_9')}</Button>
+                <Button asChild size="lg" className="bg-primary hover:bg-primary/90">
+                  <Link href="/support">
+                    <MessageCircle className="ml-2 h-5 w-5" />{t('helpCenter.auto_8')}
+                  </Link>
+                </Button>
+                <Button asChild size="lg" variant="outline">
+                  <Link href="/signup">
+                    <Book className="ml-2 h-5 w-5" />{t('helpCenter.auto_9')}
+                  </Link>
+                </Button>
               </div>
             </div>
           </div>

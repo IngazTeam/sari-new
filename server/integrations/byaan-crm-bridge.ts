@@ -680,7 +680,121 @@ export async function acceptCrmPurchaseResult(merchantId:number,input:unknown) {
     return true;
   });
   if(result)destroySession(merchantId,conversationId);
+  if(result && (data.fact.state === 'paid' || data.fact.state === 'refunded')) {
+    await projectCrmPurchaseResultToConversions(merchantId, conversationId, data.purchase_reference, data.fact.state)
+      .catch(err => console.error('[ByaanCRM] Failed to project CRM purchase state to conversions:', { merchantId, conversationId, state: data.fact.state, err }));
+  }
   return {applied:true,result_id:data.result_id,revision:data.revision,binding_version:data.binding_version,fact_hash:data.fact_hash};
+}
+
+async function projectCrmPurchaseResultToConversions(
+  merchantId: number,
+  conversationId: number,
+  purchaseReference: string,
+  state: 'paid' | 'refunded',
+): Promise<void> {
+  const pool = await getPool();
+  if (!pool) return;
+  const [convRows] = await pool.execute<any[]>(
+    'SELECT customerPhone, customerName FROM conversations WHERE id = ? AND merchantId = ? LIMIT 1',
+    [conversationId, merchantId],
+  );
+  const conv = Array.isArray(convRows) ? convRows[0] : undefined;
+  if (!conv?.customerPhone) return;
+  const phoneKey = String(conv.customerPhone).trim().slice(0, 20);
+  const refKey = purchaseReference.slice(0, 100);
+  if (state === 'refunded') {
+    const [updated] = await pool.execute<any>(
+      `UPDATE sari_conversions
+          SET status = 'refunded'
+        WHERE merchant_id = ? AND idempotency_key = ? AND source = 'byaan_crm' AND status = 'completed'`,
+      [merchantId, refKey],
+    );
+    if (Number(updated?.affectedRows || 0) === 1) {
+      await pool.execute(
+        `UPDATE customer_profiles
+            SET verified_purchase_count = GREATEST(COALESCE(verified_purchase_count, 0) - 1, 0),
+                memory_version = COALESCE(memory_version, 0) + 1,
+                last_seen_at = NOW()
+          WHERE merchant_id = ? AND customer_phone = ?`,
+        [merchantId, phoneKey],
+      );
+    }
+    return;
+  }
+  const [inserted] = await pool.execute<any>(
+    `INSERT IGNORE INTO sari_conversions
+      (merchant_id, customer_phone, customer_name, action_type, external_ref, idempotency_key, source, status)
+     VALUES (?, ?, ?, 'payment', ?, ?, 'byaan_crm', 'completed')`,
+    [
+      merchantId,
+      phoneKey,
+      conv.customerName ? String(conv.customerName).slice(0, 255) : null,
+      refKey,
+      refKey,
+    ],
+  );
+  if (Number(inserted?.affectedRows || 0) === 1) {
+    await pool.execute(
+      `INSERT INTO customer_profiles (merchant_id, customer_phone, display_name, verified_purchase_count, memory_version)
+       VALUES (?, ?, ?, 1, 1)
+       ON DUPLICATE KEY UPDATE
+         verified_purchase_count = COALESCE(verified_purchase_count, 0) + 1,
+         memory_version = COALESCE(memory_version, 0) + 1,
+         last_seen_at = NOW()`,
+      [
+        merchantId,
+        phoneKey,
+        conv.customerName ? String(conv.customerName).slice(0, 100) : null,
+      ],
+    );
+  }
+}
+
+/**
+ * Emits a durable `message.delivery_changed` event into `byaan_crm_outbox`
+ * whenever an active Byaan CRM bridge is configured for the merchant.
+ */
+export async function emitCrmMessageDeliveryChanged(
+  merchantId: number,
+  conversationId: number,
+  messageId: number | string,
+  state: 'accepted' | 'delivered' | 'read' | 'failed',
+): Promise<boolean> {
+  if (!Number.isSafeInteger(merchantId) || merchantId <= 0 || !Number.isSafeInteger(conversationId) || conversationId <= 0) {
+    return false;
+  }
+  const normalizedMsgId = typeof messageId === 'number' ? `msg_${messageId}` : String(messageId || '').trim();
+  if (!normalizedMsgId) return false;
+  try {
+    return await transaction(async db => {
+      const { bridge } = await active(db, merchantId);
+      const [streams] = await db.execute<any[]>(
+        'SELECT * FROM byaan_crm_streams WHERE merchant_id=? AND binding_version=? AND conversation_id=? FOR UPDATE',
+        [merchantId, bridge.binding_version, conversationId],
+      );
+      if (!streams.length) return false;
+      const stream = streams[0];
+      await emit(
+        db,
+        bridge,
+        stream,
+        ['delivery', normalizedMsgId, state],
+        'message.delivery_changed',
+        { message_id: normalizedMsgId, state },
+      );
+      await db.execute(
+        'UPDATE byaan_crm_streams SET sequence=?, updated_at=UTC_TIMESTAMP(3) WHERE merchant_id=? AND binding_version=? AND conversation_id=?',
+        [stream.sequence, merchantId, bridge.binding_version, conversationId],
+      );
+      return true;
+    });
+  } catch (error) {
+    if (error instanceof Error && ['crm_binding_changed', 'crm_connection_unavailable', 'crm_merchant_unavailable'].includes(error.message)) {
+      return false;
+    }
+    return false;
+  }
 }
 
 export async function readCrmPurchaseFacts(merchantId:number,conversationId:number,forgotten:number) {

@@ -142,12 +142,15 @@ function sameTerms(a: ByaanCheckoutQuote, b: ByaanCheckoutQuote) {
     selected: q.sessions.find(v => String(v.id) === q.session_id) ?? null });
   return a.available && b.available && digest(terms(a)) === digest(terms(b));
 }
+export const BYAAN_CHECKOUT_QUOTE_TTL_MINUTES = 30;
+export const BYAAN_CHECKOUT_QUOTE_TTL_MS = BYAAN_CHECKOUT_QUOTE_TTL_MINUTES * 60 * 1000;
+
 async function verify(c: PoolConnection, input: CheckoutIdentity, quotationId: number, requireFresh = true) {
   const authority = await lockByaanSalesAuthority(c, input.merchantId), source = await customer(c, input), q = await latest(c, input);
   if (!q || q.id !== quotationId || !['sent', 'viewed', 'accepted'].includes(q.status)) throw Error('Agreement unavailable');
   const a = readAgreement(q), s = a.snapshot;
   if (s.authorityHash !== authority.hash || s.ownershipVersion !== source.version || s.sourceMessageId <= source.cutoff
-    || (requireFresh && (!q.valid || Date.now() - Date.parse((a.receipt || s.quote).quoted_at) > 300_000))) throw Error('Authority changed');
+    || (requireFresh && (!q.valid || Date.now() - Date.parse((a.receipt || s.quote).quoted_at) > BYAAN_CHECKOUT_QUOTE_TTL_MS))) throw Error('Authority changed');
   const [messages] = await c.execute<any[]>('SELECT content FROM messages WHERE id=? AND conversationId=? AND direction=\'incoming\' FOR SHARE', [s.sourceMessageId, input.conversationId]);
   if (messages.length !== 1 || digest(messages[0].content) !== s.sourceDigest) throw Error('Source changed');
   if (s.selectedFrom) {
@@ -221,7 +224,7 @@ export async function prepareByaanCheckoutOffer(input: CheckoutIdentity, product
       AND consent_message_id IS NULL AND order_id IS NULL AND (checkout_snapshot IS NOT NULL OR external_snapshot IS NOT NULL)`, [input.merchantId, input.conversationId]);
     const [inserted] = await c.execute<any>(`INSERT INTO sales_quotations (merchant_id,customer_phone,quotation_number,items,subtotal,tax_amount,total,currency,
       conversation_id,source_message_id,external_provider,external_snapshot,execution_state,offer_expires_at)
-      VALUES (?,?,?,?,?,?,?,'SAR',?,?,?,?,'ready',TIMESTAMPADD(MINUTE,5,UTC_TIMESTAMP(3)))`,
+      VALUES (?,?,?,?,?,?,?,'SAR',?,?,?,?,'ready',TIMESTAMPADD(MINUTE,30,UTC_TIMESTAMP(3)))`,
     [input.merchantId, input.customerPhone, `BCHECK-${input.merchantId}-${input.incomingMessageId}`, JSON.stringify(lineItems(s)), (s.quote.amount_minor - s.quote.tax_minor) / 100,
       s.quote.tax_minor / 100, s.quote.amount_minor / 100, input.conversationId, input.incomingMessageId, BYAAN_CHECKOUT_PROVIDER, JSON.stringify({ value: s, digest: digest(s) })]);
     if (digest((await customer(c, input)).content) !== base.sourceDigest) throw Error('Source superseded');
@@ -318,4 +321,77 @@ export async function canDispatchByaanCheckoutReply(input: SendMerchantWhatsAppI
     }
     return tx(async c => endsWith(await currentReply(c, identity, q.id, guard.version)));
   } catch { return false; }
+}
+
+/**
+ * Finds accepted Byaan checkout invitations that remain unpaid after 4+ hours
+ * and verifies active marketing consent through `campaign_consent_state`.
+ */
+export async function findUnpaidByaanCheckoutsForNudge(
+  merchantId: number,
+  options: { minAgeHours?: number; maxAgeHours?: number; limit?: number } = {},
+): Promise<Array<{
+  quotationId: number;
+  conversationId: number;
+  customerPhone: string;
+  courseName: string;
+  checkoutUrl: string;
+}>> {
+  if (!Number.isSafeInteger(merchantId) || merchantId <= 0) return [];
+  const minAgeHours = Math.max(1, Math.min(Number(options.minAgeHours ?? 4), 48));
+  const maxAgeHours = Math.max(minAgeHours + 1, Math.min(Number(options.maxAgeHours ?? 48), 168));
+  const limit = Math.max(1, Math.min(Number(options.limit ?? 25), 100));
+  const pool = await getPool();
+  if (!pool) return [];
+  const [rows] = await pool.execute<any[]>(
+    `SELECT q.id, q.conversation_id, q.customer_phone, q.external_snapshot, q.external_result
+       FROM sales_quotations q
+      WHERE q.merchant_id = ?
+        AND q.external_provider = ?
+        AND q.status = 'accepted'
+        AND q.consent_message_id IS NOT NULL
+        AND q.execution_state = 'succeeded'
+        AND q.execution_started_at <= TIMESTAMPADD(HOUR, ?, UTC_TIMESTAMP(3))
+        AND q.execution_started_at >= TIMESTAMPADD(HOUR, ?, UTC_TIMESTAMP(3))
+        AND NOT EXISTS (
+          SELECT 1 FROM byaan_crm_purchase_results r
+           WHERE r.merchant_id = q.merchant_id
+             AND r.conversation_id = q.conversation_id
+             AND r.created_at >= q.execution_started_at
+             AND JSON_UNQUOTE(JSON_EXTRACT(r.payload, '$.state')) = 'paid'
+        )
+      ORDER BY q.execution_started_at ASC
+      LIMIT ?`,
+    [merchantId, BYAAN_CHECKOUT_PROVIDER, -minAgeHours, -maxAgeHours, limit],
+  );
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const { hasActiveCampaignConsent } = await import('../automation/campaign-guard');
+  const results: Array<{
+    quotationId: number;
+    conversationId: number;
+    customerPhone: string;
+    courseName: string;
+    checkoutUrl: string;
+  }> = [];
+  for (const row of rows) {
+    try {
+      const snapshot = decode(row.external_snapshot)?.value;
+      const receipt = decode(row.external_result)?.value;
+      const checkoutUrl = String(receipt?.checkout_url || snapshot?.quote?.checkout_url || '').trim();
+      const courseName = String(snapshot?.course?.name || '').trim();
+      if (!checkoutUrl || !courseName) continue;
+      const consented = await hasActiveCampaignConsent(merchantId, String(row.customer_phone));
+      if (!consented) continue;
+      results.push({
+        quotationId: Number(row.id),
+        conversationId: Number(row.conversation_id),
+        customerPhone: String(row.customer_phone),
+        courseName,
+        checkoutUrl,
+      });
+    } catch {
+      // Skip malformed rows safely
+    }
+  }
+  return results;
 }

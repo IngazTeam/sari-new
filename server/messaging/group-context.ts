@@ -21,7 +21,7 @@ export function groupEnvelope(
     p?.typeWebhook !== "incomingMessageReceived" ||
     !/^\d[\d-]{4,35}@g\.us$/.test(jid || "") ||
     (chat && jid !== chat) ||
-    !/^[1-9]\d{7,14}@(?:c\.us|s\.whatsapp\.net)$/.test(sender || "") ||
+    !/^[1-9]\d{5,29}@(?:c\.us|s\.whatsapp\.net|lid)$/.test(sender || "") ||
     Number(row.instance_id) !== instanceId ||
     p.sourceProvider !== provider ||
     String(p.instanceData?.idInstance) !== account ||
@@ -185,7 +185,7 @@ export async function readGroupContext(c: Reader, lock = false) {
     current.mentions.some(
       j =>
         typeof j === "string" &&
-        /^[1-9]\d{7,14}@(?:c\.us|s\.whatsapp\.net)$/.test(j) &&
+        /^[1-9]\d{5,29}@(?:c\.us|s\.whatsapp\.net|lid)$/.test(j) &&
         teachingHistoryPhone(j) === botPhone
     );
   const replies = await readVerifiedGroupReplies(

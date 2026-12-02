@@ -1,6 +1,7 @@
 import type { PoolConnection } from "mysql2/promise";
 import { privacyHashExact } from "./accounts/privacy-hash";
 import { sheetsOAuthStore, SheetsOAuthError } from "./sheets-oauth";
+import { decryptSecret } from "./security/secrets";
 import {
   sheetReportFlags,
   sheetsSettingsChange,
@@ -24,18 +25,33 @@ export async function readSheetsSettingsOn(c: PoolConnection, scope: Scope) {
   );
   if (integrations.length > 1 || configs.length > 1)
     throw new SheetsOAuthError("changed");
-  const row = integrations[0],
-    config = configs[0];
+  const rawRow = integrations[0],
+    rawConfig = configs[0],
+    config = rawConfig
+      ? {
+          ...rawConfig,
+          clientSecret: rawConfig.clientSecret
+            ? decryptSecret(rawConfig.clientSecret)
+            : rawConfig.clientSecret,
+        }
+      : undefined;
   const oauthReady =
     !!config &&
     Number(config.is_enabled) === 1 &&
     !!config.clientId &&
     !!config.clientSecret;
   let credentialsValid = false,
+    decryptedCredentials: string | null | undefined = rawRow?.credentials,
     settings: Record<string, unknown> = {};
-  if (typeof row?.credentials === "string" && row.credentials.length <= 65536)
+  if (
+    typeof rawRow?.credentials === "string" &&
+    rawRow.credentials.length <= 65536
+  )
     try {
-      const v = JSON.parse(row.credentials);
+      decryptedCredentials = rawRow.credentials
+        ? decryptSecret(rawRow.credentials)
+        : rawRow.credentials;
+      const v = JSON.parse(decryptedCredentials!);
       credentialsValid =
         !!v &&
         typeof v === "object" &&
@@ -44,6 +60,9 @@ export async function readSheetsSettingsOn(c: PoolConnection, scope: Scope) {
     } catch {
       /* Report invalid credentials, not an absent connection. */
     }
+  const row = rawRow
+    ? { ...rawRow, credentials: decryptedCredentials }
+    : undefined;
   if (row?.settings) {
     if (typeof row.settings !== "string" || row.settings.length > 65536)
       throw Error("Invalid Sheets settings");

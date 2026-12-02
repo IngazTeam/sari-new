@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useLocation } from 'wouter';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
@@ -20,6 +21,7 @@ export default function IntegrationsStep({
   skipStep,
 }: IntegrationsStepProps) {
   const { t } = useTranslation();
+  const [, navigate] = useLocation();
   const [enableCalendar, setEnableCalendar] = useState(
     wizardData.enableCalendar || false
   );
@@ -90,9 +92,14 @@ export default function IntegrationsStep({
                   <div className="mt-3 p-3 bg-blue-50 rounded-lg">
                     <p className="text-xs text-blue-800 mb-2">{t('integrationsStep.auto_4')}</p>
                     <Button
+                      type="button"
                       variant="outline"
                       size="sm"
                       className="text-xs"
+                      onClick={() => {
+                        updateWizardData({ enableCalendar, enableSheets });
+                        navigate('/merchant/calendar/settings');
+                      }}
                     >
                       <ExternalLink className="h-3 w-3 ml-1" />{t('integrationsStep.auto_5')}</Button>
                   </div>
@@ -147,9 +154,14 @@ export default function IntegrationsStep({
                   <div className="mt-3 p-3 bg-green-50 rounded-lg">
                     <p className="text-xs text-green-800 mb-2">{t('integrationsStep.auto_8')}</p>
                     <Button
+                      type="button"
                       variant="outline"
                       size="sm"
                       className="text-xs"
+                      onClick={() => {
+                        updateWizardData({ enableCalendar, enableSheets });
+                        navigate('/merchant/sheets/settings');
+                      }}
                     >
                       <ExternalLink className="h-3 w-3 ml-1" />{t('integrationsStep.auto_9')}</Button>
                   </div>

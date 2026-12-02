@@ -90,7 +90,7 @@ export type ConversationReplyGuard = { conversationId: number; version: number; 
 export async function canSendConversationReply(pool: Pick<Pool, 'execute'>, merchantId: number, guard: ConversationReplyGuard, to?: string) {
   if (!Number.isSafeInteger(guard.conversationId) || guard.conversationId <= 0 || !Number.isSafeInteger(guard.version) || guard.version < 0) return false;
   if (guard.incomingMessageId !== undefined && (!Number.isSafeInteger(guard.incomingMessageId) || guard.incomingMessageId <= 0)) return false;
-  const [rows] = await pool.execute<any[]>(`SELECT c.id,c.customerPhone FROM conversations c WHERE c.id=? AND c.merchantId=? AND c.handoff_version=?
+  const [rows] = await pool.execute<any[]>(`SELECT c.id,c.customerPhone,c.customer_lid FROM conversations c WHERE c.id=? AND c.merchantId=? AND c.handoff_version=?
     AND c.human_takeover=0 AND (? > c.automation_after_message_id OR (? IS NULL AND c.handoff_version=0))
     AND (? IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.id=? AND m.conversationId=c.id AND m.direction='incoming'))`,
   [guard.conversationId, merchantId, guard.version, guard.incomingMessageId ?? null, guard.incomingMessageId ?? null,
@@ -99,6 +99,10 @@ export async function canSendConversationReply(pool: Pick<Pool, 'execute'>, merc
   if (to === undefined) return true;
   const stored = String(rows[0].customerPhone);
   if (stored.startsWith('group_')) return to === `${stored.slice(6)}@g.us`;
+  if (stored.endsWith('@lid') || to.endsWith('@lid')) {
+    const storedLid = rows[0].customer_lid ? String(rows[0].customer_lid) : null;
+    return stored === to || (storedLid !== null && storedLid === to);
+  }
   const phone = normalizeCampaignPhone(stored);
   return Boolean(phone) && phone === normalizeCampaignPhone(to);
 }
@@ -117,8 +121,8 @@ async function withCrmContext(merchantId:number,conversationId:number,snapshot:A
   const recordedPurchases=await readCrmPurchaseFacts(merchantId,conversationId,snapshot.forgetBeforeMessageId);
   const {readCrmHandoffContext}=await import('../integrations/byaan-crm-context');
   const context=await readCrmHandoffContext(merchantId,conversationId);
-  // A prior purchase in the same conversation cannot settle a different opportunity.
-  const purchaseFacts=recordedPurchases.filter(f=>context?.goalKey && f.goal_key===context.goalKey)
+  // When a specific CRM goal is active, scope facts to that goal; otherwise surface confirmed paid purchases.
+  const purchaseFacts=recordedPurchases.filter(f=>context?.goalKey ? f.goal_key===context.goalKey : f.state==='paid')
     .map(({goal_key,...fact})=>fact);
   const {currentInboundExecution}=await import('../messaging/inbound-context');
   const execution=currentInboundExecution();

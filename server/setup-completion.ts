@@ -162,6 +162,23 @@ export async function completeReviewedSetup(
     const fields = input.fields,
       db = drizzle({ client: c });
     const now = sql`UTC_TIMESTAMP()`;
+    let shouldActivateMerchant = false;
+    if (merchant.status === "pending") {
+      const [activeSubscriptions] = await c.execute<any[]>(
+        `SELECT ms.id FROM merchants m
+         JOIN merchant_subscriptions ms ON ms.merchant_id = m.id
+         WHERE m.id = ?
+           AND m.status = 'pending'
+           AND ms.status IN ('active', 'trial')
+           AND (m.current_subscription_id IS NULL OR ms.id = m.current_subscription_id)
+           AND (ms.end_date IS NULL OR ms.end_date > UTC_TIMESTAMP())
+           AND (ms.status <> 'trial' OR (ms.trial_ends_at IS NOT NULL AND ms.trial_ends_at > UTC_TIMESTAMP()))
+         ORDER BY ms.created_at DESC, ms.id DESC
+         LIMIT 1 FOR SHARE`,
+        [merchantId]
+      );
+      shouldActivateMerchant = activeSubscriptions.length === 1;
+    }
     await db
       .update(merchants)
       .set({
@@ -174,6 +191,7 @@ export async function completeReviewedSetup(
         ...(fields.workingHours === undefined
           ? {}
           : { workingHours: JSON.stringify(fields.workingHours) }),
+        ...(shouldActivateMerchant ? { status: "active" as const } : {}),
         setupCompleted: 1,
         setupCompletedAt: now,
         onboardingCompleted: 1,
@@ -185,6 +203,7 @@ export async function completeReviewedSetup(
       tone: fields.botTone,
       language: fields.botLanguage,
       welcomeMessage: fields.welcomeMessage,
+      autoReplyEnabled: 1,
     };
     const [bots] = await c.execute<any[]>(
       "SELECT id FROM bot_settings WHERE merchant_id=? FOR UPDATE",
@@ -203,7 +222,7 @@ export async function completeReviewedSetup(
     else
       await db
         .insert(botSettings)
-        .values({ merchantId, ...assistant, autoReplyEnabled: 0 });
+        .values({ merchantId, ...assistant });
     const createdProducts: Array<{
       id: number;
       name: string;

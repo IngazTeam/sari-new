@@ -425,8 +425,22 @@ export const whatsappRouter = router({
                 throw new TRPCError({ code: 'NOT_FOUND', message: 'Merchant not found' });
             }
 
-            const whatsapp = await import('./whatsapp');
-            return await whatsapp.sendTextMessage(input.phoneNumber, input.message);
+            const [{ randomUUID }, { sendMerchantWhatsApp }] = await Promise.all([
+                import('node:crypto'),
+                import('./channels/whatsapp/service'),
+            ]);
+            const result = await sendMerchantWhatsApp({
+                merchantId: merchant.id,
+                to: input.phoneNumber,
+                kind: 'text',
+                text: input.message,
+                idempotencyKey: `manual_send:${merchant.id}:${randomUUID()}`,
+            });
+            return {
+                success: result.accepted,
+                messageId: result.providerMessageId,
+                error: result.errorCode,
+            };
         }),
 
     // Send image message
@@ -442,8 +456,24 @@ export const whatsappRouter = router({
                 throw new TRPCError({ code: 'NOT_FOUND', message: 'Merchant not found' });
             }
 
-            const whatsapp = await import('./whatsapp');
-            return await whatsapp.sendImageMessage(input.phoneNumber, input.imageUrl, input.caption);
+            const [{ randomUUID }, { sendMerchantWhatsApp }] = await Promise.all([
+                import('node:crypto'),
+                import('./channels/whatsapp/service'),
+            ]);
+            const result = await sendMerchantWhatsApp({
+                merchantId: merchant.id,
+                to: input.phoneNumber,
+                kind: 'image',
+                mediaUrl: input.imageUrl,
+                fileName: 'image.jpg',
+                text: input.caption?.slice(0, 1024),
+                idempotencyKey: `manual_image:${merchant.id}:${randomUUID()}`,
+            });
+            return {
+                success: result.accepted,
+                messageId: result.providerMessageId,
+                error: result.errorCode,
+            };
         }),
 
     ...whatsappDiagnosticProcedures,

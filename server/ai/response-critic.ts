@@ -1,7 +1,7 @@
 /**
  * Response Critic — Layer 1: Generate-Critique-Fix
  * 
- * Reviews every GPT response against 8 quality criteria BEFORE sending.
+ * Reviews every GPT response against 9 quality criteria BEFORE sending.
  * Uses GPT-4o-mini for fast, cheap critique (~0.5s, ~$0.001/call).
  * If issues found, GPT-4o rewrites the response.
  * 
@@ -14,6 +14,7 @@
  * 6. Verified operational claims
  * 7. Context-aware (didn't ignore previous questions)
  * 8. Quoted-reply awareness (understood [رد على رسالة: ...] context)
+ * 9. Objection handling & next step (did not ignore hesitation cause; offered natural next step)
  */
 
 import { callGPT4 } from './openai';
@@ -68,11 +69,11 @@ export interface CritiqueResult {
   passed: boolean;
   failures: string[];
   suggestions: string;
-  score: number; // 0-8; ignored when assessed=false
+  score: number; // 0-9; ignored when assessed=false
 }
 
-const critiqueSchema = z.object({ passed: z.boolean(), failures: z.array(z.string().max(500)).max(8),
-  suggestions: z.string().max(2000), score: z.number().int().min(0).max(8) }).strict();
+const critiqueSchema = z.object({ passed: z.boolean(), failures: z.array(z.string().max(500)).max(9),
+  suggestions: z.string().max(2000), score: z.number().int().min(0).max(9) }).strict();
 const notAssessed = (): CritiqueResult => ({ assessed: false, passed: false, failures: [], suggestions: '', score: 0 });
 
 interface ChatMessage {
@@ -84,7 +85,7 @@ interface ChatMessage {
 // Critique Prompt
 // ════════════════════════════════════════════════
 
-const CRITIQUE_PROMPT = `أنت مراجع جودة لردود مبيعات واتساب. قيّم الرد التالي على 8 معايير:
+const CRITIQUE_PROMPT = `أنت مراجع جودة لردود مبيعات واتساب. قيّم الرد التالي على 9 معايير:
 
 1. **جاوب السؤال**: إذا سأل "متى" هل أعطاه تاريخ؟ إذا سأل "كم" هل أعطاه سعر؟ إذا سأل عن شي محدد هل جاوب عليه بالضبط؟
 2. **لغة ملائمة**: هل يحترم لغة العميل والنبرة المتسقة في الحوار دون فرض لهجة أو لغة أخرى؟ الفصحى ليست خطأً بحد ذاتها.
@@ -94,13 +95,14 @@ const CRITIQUE_PROMPT = `أنت مراجع جودة لردود مبيعات وا
 6. **حقيقة التنفيذ**: هل ادعى خصماً أو إنشاء طلب أو دفعاً دون مرجع مؤكد؟ الروابط المعتمدة ليست خطأً لمجرد كونها روابط.
 7. **سياق المحادثة**: هل تجاهل سؤال سابق ما اتجاوب عليه؟
 8. **فهم الردود المقتبسة**: إذا رسالة العميل تبدأ بـ [رد على رسالة: "..."] هل فهم الرد أن العميل يشير للرسالة المقتبسة؟ مثلاً [رد على رسالة: "BLS بـ 230"] + "اريد" = يبي BLS. هل الرد فهم هذا؟
+9. **معالجة الاعتراض والخطوة التالية**: لم يتجاهل سبب التردد وقدّم خطوة تالية طبيعية مقنعة.
 
 أجب بصيغة JSON فقط:
 {
   "passed": true/false,
   "failures": ["رقم المعيار: وصف المشكلة"],
   "suggestions": "كيف يُصلح الرد",
-  "score": 0-8
+  "score": 0-9
 }`;
 
 // ════════════════════════════════════════════════
@@ -120,8 +122,9 @@ export async function critiqueResponse(params: {
 }): Promise<CritiqueResult> {
   const { response, customerMessage, conversationHistory, merchantId } = params;
 
-  // P3 Cost Guard: Skip for trivial messages
-  if (customerMessage.trim().length < 10 || response.trim().length < 20) {
+  // P3 Cost Guard: Skip for trivial messages, NEVER skip short Gulf sales objections
+  const isShortSalesSignal = /غالي|مكلف|بفكر|أفكر|خصم|سعر|كم|بكم|عرض|توصيل|شحن|ضمان|أرخص/i.test(customerMessage);
+  if ((!isShortSalesSignal && customerMessage.trim().length < 10) || response.trim().length < 20) {
     return notAssessed();
   }
 
@@ -243,7 +246,7 @@ ${critique.suggestions}
     });
 
     if (fixed && fixed.length > 10) {
-      console.log(`[Critic] Response rewritten after assessment: ${critique.score}/8`);
+      console.log(`[Critic] Response rewritten after assessment: ${critique.score}/9`);
       return fixed;
     }
   } catch (err) {
@@ -277,4 +280,4 @@ setInterval(() => {
     console.log(`[Critic] 📊 Hourly stats: ${_critiqueStats.total} total, ${_critiqueStats.passed} passed (${Math.round((_critiqueStats.passed / _critiqueStats.total) * 100)}%), ${_critiqueStats.fixed} fixed`);
   }
   _critiqueStats = { total: 0, passed: 0, fixed: 0, notAssessed: 0 };
-}, 3600_000);
+}, 3600_000).unref?.();

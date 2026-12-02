@@ -8,7 +8,7 @@ import { databaseTimeEpoch } from '../db/time';
 import { publicPaymentUrls } from '../utils/public-url';
 import { requireMinor } from '../../shared/product-money';
 import { postTapCharge } from './tap-client';
-import { buildTapCheckoutIdempotentReference, halalasToTapAmount, isTapPaymentReady, normalizeSaudiPhone,
+import { buildTapCheckoutIdempotentReference, halalasToTapAmount, isTapPaymentReady, normalizeGccPhone,
   readPaymentLinkContext, readPaymentLinkId, validateTapCheckoutCharge, type ValidatedTapCheckoutCharge } from './payment-link-policy';
 
 const inputSchema = z.object({ linkId:z.string().min(1).max(100), checkoutAttemptId:z.string().uuid().transform(s=>s.toLowerCase()),
@@ -66,7 +66,7 @@ async function matchingPayment(connection:PoolConnection,attempt:any) {
 
 /** A reservation is durable before any POST. Unknown outcomes never expire into a retry. */
 export async function createDurableOrderCheckout(raw:CheckoutInput):Promise<{paymentUrl:string}> {
-  const input=inputSchema.parse(raw),phoneNumber=normalizeSaudiPhone(input.customerPhone);
+  const input=inputSchema.parse(raw),gccPhone=normalizeGccPhone(input.customerPhone),phoneNumber=gccPhone.nationalNumber;
   await assertRuntimeSchema('durable order checkout', [{table:'orders',columns:['checkout_discount_released']},{table:'order_checkout_attempts',
     columns:['request_hash','provider_reference','payment_id','failure_code','amount_minor','currency'],
     generatedColumns:[{name:'active_order_id',expression:"case when state in ('dispatching','unknown','created') then order_id else null end",storage:'virtual'}],
@@ -121,14 +121,14 @@ export async function createDurableOrderCheckout(raw:CheckoutInput):Promise<{pay
   try {
     const response=await postTapCharge(reservation.secret,{
       amount:halalasToTapAmount(link.amount),currency:link.currency,
-      customer:{first_name:input.customerName,email:input.customerEmail,phone:{country_code:'966',number:phoneNumber}},
+      customer:{first_name:input.customerName,email:input.customerEmail,phone:{country_code:gccPhone.countryCode,number:gccPhone.nationalNumber}},
       source:{id:'src_all'},redirect:{url:publicPaymentUrls.linkStatus(link.link_id)},post:{url:publicPaymentUrls.webhook()},
       description:link.description||link.title,metadata:{udf1:reservation.reference},
       reference:{transaction:reservation.reference,order:reservation.reference,idempotent:reservation.reference},
     });
     const charge=response.ok?validateTapCheckoutCharge(response.body,{amountInHalalas:link.amount,currency:'SAR',testMode:reservation.testMode}):null;
     if(!charge)throw unavailable();
-    const result=await persistCharge(reservation.id,input,charge,phoneNumber,metadata);
+    const result=await persistCharge(reservation.id,input,charge,gccPhone.e164,metadata);
     if(!result.available)throw unavailable();
     return {paymentUrl:charge.paymentUrl};
   } catch {
@@ -139,7 +139,7 @@ export async function createDurableOrderCheckout(raw:CheckoutInput):Promise<{pay
   }
 }
 
-async function persistCharge(id:string,input:CheckoutInput,charge:ValidatedTapCheckoutCharge,phoneNumber:string,metadata:object) {
+async function persistCharge(id:string,input:CheckoutInput,charge:ValidatedTapCheckoutCharge,customerPhoneE164:string,metadata:object) {
   return transaction(async connection=>{
     const {order,link}=await lockedTarget(connection,input.linkId);
     const [attempts]=await connection.execute<any[]>('SELECT * FROM order_checkout_attempts WHERE id=? FOR UPDATE',[id]);
@@ -148,7 +148,7 @@ async function persistCharge(id:string,input:CheckoutInput,charge:ValidatedTapCh
       ||attempt.payment_link_id!==link.id||attempt.amount_minor!==link.amount||attempt.currency!==link.currency)throw unavailable();
     const [insert]=await connection.execute<any>(`INSERT INTO order_payments
       (merchant_id,order_id,customer_phone,customer_name,customer_email,amount,currency,tap_charge_id,tap_payment_url,status,description,metadata,expires_at)
-      VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?,CASE WHEN ? IS NULL THEN NULL ELSE TIMESTAMPADD(MICROSECOND,? * 1000,UTC_TIMESTAMP(3)) END)`,[order.merchantId,order.id,`+966${phoneNumber}`,input.customerName,input.customerEmail||null,
+      VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?,CASE WHEN ? IS NULL THEN NULL ELSE TIMESTAMPADD(MICROSECOND,? * 1000,UTC_TIMESTAMP(3)) END)`,[order.merchantId,order.id,customerPhoneE164,input.customerName,input.customerEmail||null,
       link.amount,link.currency,charge.id,charge.paymentUrl,link.description||link.title,JSON.stringify(metadata),
       charge.expiresInMs,charge.expiresInMs]);
     const [updated]=await connection.execute<any>("UPDATE order_checkout_attempts SET state='created',payment_id=? WHERE id=? AND state='dispatching'",[insert.insertId,id]);

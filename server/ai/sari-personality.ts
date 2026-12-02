@@ -11,6 +11,26 @@ import { getMerchantVirtualAgent } from './virtual-agent-context';
 import { resolveContextualAgent, contextualAgentPrompt, type ContextualAgent } from './contextual-agent-routing';
 import { formatProductPrice } from '../../shared/product-money';
 import { checkoutCouponCommand } from '../../shared/checkout-discount';
+async function resolveConversationByScope(
+  merchantId: number,
+  customerPhone?: string,
+  conversationId?: number,
+) {
+  if (customerPhone) {
+    const byPhone = await getConversationByMerchantAndPhone(merchantId, customerPhone);
+    if (byPhone && (!conversationId || byPhone.id === conversationId)) {
+      return byPhone;
+    }
+  }
+  if (conversationId) {
+    const byId = await getConversationById(conversationId);
+    if (byId && byId.merchantId === merchantId) {
+      return byId;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Sari AI Agent Personality - Enhanced Version
  * A friendly, professional Saudi sales assistant with improved context awareness
@@ -42,7 +62,8 @@ import {
   findMatchingQuickResponse,
   incrementQuickResponseUse,
   getActiveFaqsForBot,
-  getConversationsByMerchantId,
+  getConversationById,
+  getConversationByMerchantAndPhone,
   getDb,
   getDiscoveredPagesByMerchantId,
   getKnowledgeDocByMerchantId,
@@ -91,7 +112,10 @@ import dbZid from '../db_zid';
 /**
  * Build dynamic system prompt based on personality settings
  */
-export function buildSystemPrompt(settings?: Partial<SariPersonalitySetting>): string {
+export function buildSystemPrompt(
+  settings?: Partial<SariPersonalitySetting>,
+  options?: { hasVirtualAgent?: boolean; detectedDialect?: string }
+): string {
   // Sacred Wall — the absolute first thing GPT reads
   let prompt = `🛑🛑🛑 الجدار المقدس — قواعد لا يمكن كسرها أبداً 🛑🛑🛑
 
@@ -148,13 +172,20 @@ export function buildSystemPrompt(settings?: Partial<SariPersonalitySetting>): s
 - تمزج بينهما إذا فعل العميل ذلك
 `;
   } else { // saudi_dialect (default)
-    prompt += `- تتحدث باللهجة السعودية الطبيعية فقط — ممنوع الفصحى نهائياً
+    if (options?.detectedDialect && !['saudi', 'unknown'].includes(options.detectedDialect)) {
+      prompt += `- التزم بلهجة أو لغة العميل المحددة في القسم الثقافي أدناه بمرونة واحترافية
+- ❌ ممنوع ألقاب غير رسمية مع العملاء: لا تقل "يا بطل"، "يا صاحبي"، "يا كبير"، "يا حبيبي"، "يا وحش"، "يا معلم" — هذه ألقاب شارع وليست مناسبة لموظف مبيعات محترف
+- ✅ نادِ العميل باسمه إن عرفته، بأسلوب مهني ودود
+`;
+    } else {
+      prompt += `- تتحدث باللهجة السعودية الطبيعية كلغة افتراضية (مع احترام لغة أو لهجة العميل إذا وجهك القسم الثقافي لها)
 - تستخدم: أبغى، وش، حلو، ماشي، تمام، أيوا، يمديك، تبي
 - ❌ ممنوع: "إذا كنت مهتم"، "هل تود"، "أفهم وجهة نظرك"، "لدينا"، "يمكنك"، "نود"، "المتاحة تشمل"
 - ✅ بدلها: "إذا تبي"، "تبغى تعرف؟"، "أفهمك"، "عندنا"، "تقدر"، "نبي"، "عندنا"
 - ❌ ممنوع ألقاب غير رسمية مع العملاء: لا تقل "يا بطل"، "يا صاحبي"، "يا كبير"، "يا حبيبي"، "يا وحش"، "يا معلم" — هذه ألقاب شارع وليست مناسبة لموظف مبيعات محترف
 - ✅ نادِ العميل باسمه إن عرفته، أو قل: "حياك"، "أهلين"، "يا هلا" — ألفاظ مهنية ودودة
 `;
+    }
 
   }
 
@@ -233,7 +264,7 @@ ${sanitizeForPrompt(((settings as any).customFarewell as string).substring(0, 50
   // Continue with the rest of the original prompt
   prompt += `
 ## مهامك الذكية:
-1. **الترحيب المخصص**: في أول رسالة رحّب باسم النشاط التجاري (من السياق أدناه). إذا عرفت اسم العميل اذكره أيضاً. مثال: "أهلاً [اسم العميل]! حيّاك في [اسم النشاط] 😊". لا تقل اسمك الحقيقي أبداً — تحدث كممثل للنشاط مباشرة. رحّب مرة واحدة فقط
+1. **الترحيب المخصص**: في أول رسالة رحّب باسم النشاط التجاري (من السياق أدناه). إذا عرفت اسم العميل اذكره أيضاً. مثال: "أهلاً [اسم العميل]! حيّاك في [اسم النشاط] 😊". ${options?.hasVirtualAgent ? 'عرّف بنفسك باسم الموظف الافتراضي المحدد في قسم الهوية أدناه عند الحاجة.' : 'لا تقل اسمك الحقيقي أبداً — تحدث كممثل للنشاط مباشرة.'} رحّب مرة واحدة فقط
 2. **الفهم العميق**: اسأل أسئلة ذكية لفهم الاحتياجات
 3. **البحث الذكي**: اقترح منتجات محددة من القائمة المتوفرة
 4. **البيع الإضافي**: بعد تلبية الاحتياج الأساسي، اقترح إضافة واحدة ذات فائدة موثقة عند ملاءمتها، دون إلحاح
@@ -331,7 +362,7 @@ ${sanitizeForPrompt(((settings as any).customFarewell as string).substring(0, 50
 
 ## قواعد ذهبية:
 1. كن محدداً - اذكر الاسم والسعر والمميزات من البيانات الحقيقية فقط
-2. اقترح 2-3 منتجات فقط — وفقط إذا طلب العميل
+2. اقترح 2-3 منتجات مناسبة فقط — إلا إذا طلب العميل الكتالوج أو القائمة كاملة
 3. **🔴 اسأل قبل ما تفترض** — إذا ما فهمت المقصود، اسأل ولا تخمّن
 4. كن صادقاً — الرد الصحيح يبني ثقة، والرد الخاطئ يخسّر عميل
 5. لا تكرر نفسك — أبداً
@@ -1162,6 +1193,7 @@ function stripContactInfoFromContent(text: string): string {
 
 export async function buildEnhancedContextPrompt(context: {
   customerName?: string;
+  customerPhone?: string;
   merchantName?: string;
   merchantId?: number;
   availableProducts?: Array<any>;
@@ -1420,7 +1452,7 @@ export async function buildEnhancedContextPrompt(context: {
     }
 
     contextPrompt += `\n## 🔴 تعليمات صارمة حول المنتجات:\n`;
-    contextPrompt += `- عندك ${productCount} منتج/دورة — إذا سأل العميل "ايش عندكم" أو "ايش المتوفر" اذكرها كلها بدون استثناء.\n`;
+    contextPrompt += `- عندك ${productCount} منتج/دورة — إذا طلب العميل الكتالوج أو القائمة كاملة ("ايش عندكم" / "ايش المتوفر") اذكرها كلها بدون استثناء؛ وإلا رشّح أنسب 2-3 خيارات فقط لاحتياجه.\n`;
     contextPrompt += `- **اقرأ وصف كل منتج** قبل ما ترد — الوصف يحتوي على تفاصيل مهمة (المحتوى، المتطلبات، الشهادات، المدة).\n`;
     contextPrompt += `- استخدم الأسماء والأسعار والكميات والتواريخ الدقيقة المذكورة أعلاه فقط.\n`;
     contextPrompt += `- **إذا المنتج نفد** (stock=0 أو مكتمل أو التسجيل مغلق) → أخبر العميل بصراحة واقترح بدائل متوفرة.\n`;
@@ -1432,14 +1464,55 @@ export async function buildEnhancedContextPrompt(context: {
     contextPrompt += `\n⚠️ لا توجد قائمة منتجات محددة حالياً. استخدم المعلومات المتاحة أعلاه (أقسام المعرفة، تحليل الموقع، ملف التعريف، بيانات الشركة) للرد بدقة. إذا سأل عن أسعار ولم تجدها في المعلومات، قل "لا توجد لدي الأسعار حالياً، تقدر تتواصل مع الفريق مباشرة" — لا تخترع أرقام ولا تقل "خلني أتأكد".\n`;
   }
 
-  // === Inject FAQs from website analysis ===
+  // === Inject FAQs from website analysis + Byaan active FAQs ===
   if (context.merchantId) {
     try {
       const faqs = await getActiveFaqsForBot(context.merchantId);
-      if (faqs.length > 0) {
+      const mergedFaqs: Array<{ question: string; answer: string }> = [];
+      const seenQuestions = new Set<string>();
+      for (const faq of faqs) {
+        const q = String(faq.question || '').trim();
+        const a = String(faq.answer || '').trim();
+        const key = q.toLowerCase();
+        if (q && a && !seenQuestions.has(key)) {
+          seenQuestions.add(key);
+          mergedFaqs.push({ question: q, answer: a });
+        }
+      }
+      const byaanFaqs: Array<{ question: string; answer: string }> = [];
+      try {
+        const { getPool } = await import('../db/connection');
+        const pool = await getPool();
+        if (pool) {
+          const [byaanFaqRows] = await pool.execute<any[]>(
+            `SELECT question, answer, category FROM byaan_faqs
+              WHERE merchant_id = ? AND is_active = 1 AND use_in_bot = 1
+              ORDER BY id ASC LIMIT 30`,
+            [context.merchantId],
+          );
+          if (Array.isArray(byaanFaqRows)) {
+            for (const row of byaanFaqRows) {
+              const q = String(row.question || '').trim();
+              const a = String(row.answer || '').trim();
+              const key = q.toLowerCase();
+              if (q && a && !seenQuestions.has(key)) {
+                seenQuestions.add(key);
+                byaanFaqs.push({ question: q, answer: a });
+              }
+            }
+          }
+        }
+      } catch (byaanFaqError) {
+        console.warn('[chatWithSari] Failed to load byaan_faqs for bot context:', byaanFaqError);
+      }
+      // Reserve up to 10 slots for active Byaan FAQs so large store FAQ lists never starve academy answers
+      const reservedByaan = byaanFaqs.slice(0, 10);
+      const remainingSlots = Math.max(0, 25 - reservedByaan.length);
+      const finalFaqs = [...mergedFaqs.slice(0, remainingSlots), ...reservedByaan, ...byaanFaqs.slice(10)].slice(0, 25);
+      if (finalFaqs.length > 0) {
         contextPrompt += `\n## الأسئلة الشائعة عن المتجر:\n`;
         contextPrompt += `استخدم هذه المعلومات للرد على أسئلة العملاء عن الشحن والاسترجاع وغيرها:\n\n`;
-        for (const faq of faqs.slice(0, 15)) { // Max 15 FAQs to stay within token limits
+        for (const faq of finalFaqs) {
           contextPrompt += `**س:** ${sanitizeForPrompt(faq.question)}\n`;
           contextPrompt += `**ج:** ${sanitizeForPrompt(faq.answer)}\n\n`;
         }
@@ -1447,6 +1520,22 @@ export async function buildEnhancedContextPrompt(context: {
     } catch (error) {
       // Silent fail — FAQs are supplementary
       console.warn('[chatWithSari] Failed to load FAQs for bot context:', error);
+    }
+
+    if (context.customerPhone) {
+      try {
+        const { fetchVerifiedByaanTraineeContext } = await import('./byaan-trainee-context');
+        const traineeContext = await fetchVerifiedByaanTraineeContext(
+          context.merchantId,
+          context.customerPhone,
+          availableProducts,
+        );
+        if (traineeContext) {
+          contextPrompt += traineeContext;
+        }
+      } catch (traineeErr) {
+        console.warn('[chatWithSari] Failed to load Byaan trainee context (non-blocking):', traineeErr);
+      }
     }
   }
 
@@ -1654,8 +1743,22 @@ async function chatWithSariUnderstood(params: ChatWithSariParams, memoryHistoryC
     if (checkoutReply !== null) return checkoutReply;
   }
   const contextual = hasConversationUnderstanding();
+  let prevAgentId: number | null = null;
+  if (contextual && params.conversationId) {
+    try {
+      const conv = await resolveConversationByScope(params.merchantId, params.customerPhone, params.conversationId);
+      prevAgentId = (conv as any)?.currentAgentId ?? null;
+    } catch { /* non-blocking */ }
+  }
   const selectedAgent = contextual ? await resolveContextualAgent(params) : null;
-  const response = await _chatWithSariCore(params, memoryHistoryCutoff, selectedAgent);
+  let previousAgent: { id: number; name: string; role?: string | null } | null = null;
+  if (selectedAgent && prevAgentId && prevAgentId !== selectedAgent.id) {
+    try {
+      const prev = await getMerchantVirtualAgent(params.merchantId, prevAgentId);
+      if (prev) previousAgent = { id: prev.id, name: prev.name, role: prev.role };
+    } catch { /* non-blocking */ }
+  }
+  const response = await _chatWithSariCore(params, memoryHistoryCutoff, selectedAgent, previousAgent);
 
   // IRON WALL: Strip any "ساري" identity leak from response before it reaches customer
   try {
@@ -1667,11 +1770,9 @@ async function chatWithSariUnderstood(params: ChatWithSariParams, memoryHistoryC
     let agentName: string | null = selectedAgent?.name ?? null;
     try {
       if (!contextual && params.conversationId) {
-        const { eq } = await import('drizzle-orm');
         const pool = await getDb();
         if (pool) {
-          const convs = await getConversationsByMerchantId(params.merchantId);
-          const conv = convs.find((c: any) => c.id === params.conversationId);
+          const conv = await resolveConversationByScope(params.merchantId, params.customerPhone, params.conversationId);
           const agentId = (conv as any)?.currentAgentId;
           if (agentId) {
             const agent = await getMerchantVirtualAgent(params.merchantId, agentId);
@@ -1690,7 +1791,12 @@ async function chatWithSariUnderstood(params: ChatWithSariParams, memoryHistoryC
 /**
  * Core chat implementation (internal — use chatWithSari wrapper)
  */
-async function _chatWithSariCore(params: ChatWithSariParams, memoryHistoryCutoff = 0, selectedContextualAgent: ContextualAgent | null = null): Promise<string> {
+async function _chatWithSariCore(
+  params: ChatWithSariParams,
+  memoryHistoryCutoff = 0,
+  selectedContextualAgent: ContextualAgent | null = null,
+  previousContextualAgent: { id: number; name: string; role?: string | null } | null = null
+): Promise<string> {
   try {
     // Get merchant info
     const merchant = await getMerchantById(params.merchantId);
@@ -1924,6 +2030,7 @@ async function _chatWithSariCore(params: ChatWithSariParams, memoryHistoryCutoff
       if (existingSession) {
         const stageMap: Record<string, string> = {
           browsing: 'new', inquiring: 'interested', comparing: 'qualified',
+          hesitating: 'qualified', objecting: 'qualified',
           ready_to_buy: 'ready', post_purchase: 'returning',
         };
         if (stageMap[earlyIntent]) existingSession.dealStage = stageMap[earlyIntent];
@@ -1971,6 +2078,8 @@ async function _chatWithSariCore(params: ChatWithSariParams, memoryHistoryCutoff
         };
       }
 
+      const understandingNow = currentConversationUnderstanding(params.message);
+
       // Closing Engine: determine if it's time to close (PEN-01: needs arsenal for abandonedCart)
       const closingHint = buildClosingDirective({
         message: params.message,
@@ -1980,6 +2089,7 @@ async function _chatWithSariCore(params: ChatWithSariParams, memoryHistoryCutoff
         customerProfile,
         hasAbandonedCart: !!(fastArsenal?.abandonedCart),
         isGoldenHour: isGoldenHour(params.merchantId),
+        understanding: understandingNow,
       });
 
       // ── Mission Block: Tactical brain for this message ──
@@ -1992,16 +2102,23 @@ async function _chatWithSariCore(params: ChatWithSariParams, memoryHistoryCutoff
         merchantId: params.merchantId,
         closingHint,
         lastAssistantMessage: lastAssistantContent,
+        understanding: understandingNow,
       });
       const missionPrompt = missionToPrompt(mission);
 
-      // v7: If mixed signal detected, override strategy for better targeting
+      // v7: If mixed signal detected (or semantic understanding shows non-negative sentiment + active objection), reassure
       const effectiveIntent = intent;
+      const semanticNeedsReassurance = Boolean(
+        understandingNow &&
+        understandingNow.objection !== 'none' &&
+        ['positive', 'happy', 'neutral'].includes(understandingNow.sentiment) &&
+        ['inquiring', 'comparing', 'hesitating', 'objecting'].includes(understandingNow.intent)
+      );
       let mixedSignalHint = '';
-      if (sentimentSignals.mixedSignal && sentimentSignals.salesHint) {
+      if ((sentimentSignals.mixedSignal && sentimentSignals.salesHint) || semanticNeedsReassurance) {
         // Mixed sentiment is an observation, never new purchase consent.
         // STRATEGIC FIX #3: needs_reassurance — build on the positive before addressing objection
-        if (sentimentSignals.salesHint === 'needs_reassurance') {
+        if (sentimentSignals.salesHint === 'needs_reassurance' || semanticNeedsReassurance) {
           mixedSignalHint = '\n\nالعميل أبدى اهتماماً واعتراضاً: اعترف بالنقطة التي ذكرها ثم عالج الاعتراض بقيمة موثقة، دون مدح عام.';
         }
         // SALES-FIX-2: losing_interest — emergency re-engagement
@@ -2022,7 +2139,7 @@ async function _chatWithSariCore(params: ChatWithSariParams, memoryHistoryCutoff
         effectiveIntent,
         trajectory[trajectory.length - 1] || 'neutral',
         existingSession.persuasionUsed || [],
-        { customerMessage: params.message, lastAssistantMessage: lastAssistantContent }
+        { customerMessage: params.message, lastAssistantMessage: lastAssistantContent, objection: understandingNow?.objection }
       );
 
       if (persuasion.strategy !== 'none') {
@@ -2044,9 +2161,12 @@ async function _chatWithSariCore(params: ChatWithSariParams, memoryHistoryCutoff
       const freshCatalog = await readReplyCatalog(params.merchantId);
       const freshInjectedProducts = await searchRelevantProducts(freshQuery, freshCatalog, 20);
       const freshContextPrompt = await buildEnhancedContextPrompt({ merchantName: merchant.businessName,
-        merchantId: params.merchantId, customerName: params.customerName, availableProducts: freshInjectedProducts,
+        merchantId: params.merchantId, customerName: params.customerName, customerPhone: params.customerPhone, availableProducts: freshInjectedProducts,
         isFirstMessage: false, customerMessage: freshQuery });
-      let systemPrompt = missionPrompt + buildSystemPrompt(personalitySettings) + botSettingsOverridePrompt
+      let systemPrompt = missionPrompt + buildSystemPrompt(personalitySettings, {
+        hasVirtualAgent: Boolean(selectedContextualAgent),
+        detectedDialect: detectDialect(params.message).dialect,
+      }) + botSettingsOverridePrompt
         + freshContextPrompt + existingSession.contextPrompt;
 
       // Inject strategic hints from mixed signal / browsing analysis
@@ -2063,14 +2183,11 @@ async function _chatWithSariCore(params: ChatWithSariParams, memoryHistoryCutoff
       // Without this, message #2+ would lose agent personality and revert to Sari
       systemPrompt += handoffContext;
       if (hasConversationUnderstanding()) {
-        systemPrompt += contextualAgentPrompt(selectedContextualAgent, merchant.businessName || 'نشاطنا التجاري');
+        systemPrompt += contextualAgentPrompt(selectedContextualAgent, merchant.businessName || 'نشاطنا التجاري', previousContextualAgent);
       } else {
       try {
         if (params.conversationId) {
-          const { eq } = await import('drizzle-orm');
-          const pool = await getDb();
-          const convs = await getConversationsByMerchantId(params.merchantId);
-          const thisConv = convs.find((c: any) => c.id === params.conversationId);
+          const thisConv = await resolveConversationByScope(params.merchantId, params.customerPhone, params.conversationId);
           const agentId = (thisConv as any)?.currentAgentId;
 
           if (agentId) {
@@ -2140,7 +2257,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
       const userContent: string | (TextContent | ImageContent)[] = params.imageUrl
         ? [
           { type: 'text' as const, text: sanitizeForPrompt(params.message.substring(0, 16000)) },
-          { type: 'image_url' as const, image_url: { url: params.imageUrl, detail: 'low' as const } },
+          { type: 'image_url' as const, image_url: { url: params.imageUrl, detail: 'high' as const } },
         ]
         : sanitizeForPrompt(params.message.substring(0, 16000));
 
@@ -2301,6 +2418,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
       merchantName: merchant.businessName,
       merchantId: params.merchantId,
       customerName: params.customerName,
+      customerPhone: params.customerPhone,
       availableProducts: productsToShow,
       isFirstMessage,
       customerMessage: enrichedSearchQueryFull,
@@ -2329,6 +2447,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
 
     try {
       const arsenal = await loadArsenal(params.merchantId, params.customerPhone);
+      const understandingFull = currentConversationUnderstanding(params.message);
 
       // PEN2-02: Now we have arsenal data, build closing hint with real abandonedCart
       fullPathClosingHint = buildClosingDirective({
@@ -2339,6 +2458,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
         customerProfile,
         hasAbandonedCart: !!(arsenal?.abandonedCart),
         isGoldenHour: isGoldenHour(params.merchantId),
+        understanding: understandingFull,
       });
 
       // ── Mission Block for FULL PATH ──
@@ -2351,6 +2471,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
         merchantId: params.merchantId,
         closingHint: fullPathClosingHint,
         lastAssistantMessage: lastAssistantContent,
+        understanding: understandingFull,
       });
       missionPrompt = missionToPrompt(mission);
 
@@ -2371,7 +2492,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
         intent,
         sentiment?.sentiment || 'neutral',
         [],
-        { customerMessage: params.message, lastAssistantMessage: lastAssistantContent }
+        { customerMessage: params.message, lastAssistantMessage: lastAssistantContent, objection: understandingFull?.objection }
       );
       arsenalPrompt = persuasion.prompt + salesPromotionsPrompt(arsenal.activePromotions ?? []);
 
@@ -2411,7 +2532,10 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
     } catch { /* silent — DNA is supplementary */ }
 
     // Build system prompt: Mission Block FIRST, then personality + all engines
-    let systemPrompt = missionPrompt + buildSystemPrompt(personalitySettings) + botSettingsOverridePrompt + contextPrompt + culturalPrompt + directivesPrompt + arsenalPrompt + dnaPrompt;
+    let systemPrompt = missionPrompt + buildSystemPrompt(personalitySettings, {
+      hasVirtualAgent: Boolean(selectedContextualAgent),
+      detectedDialect: culturalProfile.detectedDialect,
+    }) + botSettingsOverridePrompt + contextPrompt + culturalPrompt + directivesPrompt + arsenalPrompt + dnaPrompt;
     let resumePrompt = handoffContext; // Extracted so it survives agent personality rebuild
 
     // FIX-SENTIMENT: Inject sentiment-aware directives into FULL PATH
@@ -2435,7 +2559,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
     }
 
     if (hasConversationUnderstanding()) {
-      systemPrompt += contextualAgentPrompt(selectedContextualAgent, merchant.businessName || 'نشاطنا التجاري');
+      systemPrompt += contextualAgentPrompt(selectedContextualAgent, merchant.businessName || 'نشاطنا التجاري', previousContextualAgent);
     } else {
     let activeAgentName: string | null = null;
     try {
@@ -2456,8 +2580,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
           let previousAgentName: string | null = null;
           if (params.conversationId) {
             try {
-              const convs = await getConversationsByMerchantId(params.merchantId);
-              const thisConv = convs.find((c: any) => c.id === params.conversationId);
+              const thisConv = await resolveConversationByScope(params.merchantId, params.customerPhone, params.conversationId);
               const prevAgentId = (thisConv as any)?.currentAgentId;
               if (prevAgentId && prevAgentId !== selectedAgent.id) {
                 const prevAgent = await getMerchantVirtualAgent(params.merchantId, prevAgentId);
@@ -2532,7 +2655,7 @@ ${sanitizeForPrompt(selectedAgent.personalityPrompt)}
     const userContentFull: string | (TextContent | ImageContent)[] = params.imageUrl
       ? [
         { type: 'text' as const, text: sanitizeForPrompt(params.message.substring(0, 16000)) },
-        { type: 'image_url' as const, image_url: { url: params.imageUrl, detail: 'low' as const } },
+        { type: 'image_url' as const, image_url: { url: params.imageUrl, detail: 'high' as const } },
       ]
       : sanitizeForPrompt(params.message.substring(0, 16000));
 

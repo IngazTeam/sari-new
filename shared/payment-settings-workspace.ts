@@ -14,6 +14,25 @@ export const tapSecretKeyInput = z
   .trim()
   .max(500)
   .regex(/^sk_(test|live)_[A-Za-z0-9_-]+$/);
+export const autoCheckoutPolicySchema = z
+  .object({
+    autoCheckoutEnabled: z.boolean(),
+    taxMode: z.enum(["none", "included", "excluded"]),
+    taxBps: z.number().int().min(0).max(5000),
+    shippingMode: z.enum(["none", "flat", "free_above"]),
+    shippingFlatMinor: z.number().int().min(0).max(100_000_000),
+    freeShippingThresholdMinor: z.number().int().min(0).max(100_000_000),
+  })
+  .strict();
+export type AutoCheckoutPolicy = z.infer<typeof autoCheckoutPolicySchema>;
+export const autoCheckoutPolicyDefaults: AutoCheckoutPolicy = {
+  autoCheckoutEnabled: false,
+  taxMode: "none",
+  taxBps: 0,
+  shippingMode: "none",
+  shippingFlatMinor: 0,
+  freeShippingThresholdMinor: 0,
+};
 export const paymentSettingsSave = z
   .object({
     expectedRevision: revision,
@@ -28,6 +47,7 @@ export const paymentSettingsSave = z
         .strict(),
       z.object({ action: z.literal("clear") }).strict(),
     ]),
+    autoCheckoutPolicy: autoCheckoutPolicySchema.optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -107,6 +127,8 @@ export const paymentSettingsWorkspace = z
     invalidFields: z.array(paymentSettingsInvalidField),
     automaticLinkDeliveryAvailable: z.literal(false),
     customMessageApplied: z.literal(false),
+    autoCheckoutEnabled: z.boolean().optional(),
+    autoCheckoutPolicy: autoCheckoutPolicySchema.optional(),
   })
   .strict()
   .superRefine((d, ctx) => {

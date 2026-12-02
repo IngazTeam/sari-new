@@ -5,9 +5,11 @@ const cell = value => String(value).replaceAll('|', '&#124;').replace(/[\r\n]+/g
 
 /** Preserve the dated work log; refresh only the current route table and its counters. */
 export function refreshTenantLedger(previous, coverage) {
-  const start = previous.indexOf(tableStart);
-  if (start < 0 || previous.indexOf(tableStart, start + 1) !== -1) throw Error('Ambiguous tenant ledger table');
-  const lines = previous.slice(start).split('\n');
+  const eol = previous.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = eol === '\r\n' ? previous.replaceAll('\r\n', '\n') : previous;
+  const start = normalized.indexOf(tableStart);
+  if (start < 0 || normalized.indexOf(tableStart, start + 1) !== -1) throw Error('Ambiguous tenant ledger table');
+  const lines = normalized.slice(start).split('\n');
   let end = 2;
   const priorities = new Map();
   while (lines[end]?.startsWith('|')) {
@@ -29,14 +31,14 @@ export function refreshTenantLedger(previous, coverage) {
     ].join(' ');
     return `| ${priorities.get(row.route)} | ${cell(row.title)}<br><code>${row.route}</code> | ${cell(row.design)} | ${cell(notes)} |`;
   });
-  let updated = previous.slice(0,start) + [tableStart,lines[1],...rows,...lines.slice(end)].join('\n');
+  let updated = normalized.slice(0,start) + [tableStart,lines[1],...rows,...lines.slice(end)].join('\n');
   const counts = routes.reduce((all,row) => ({...all,[row.design]:(all[row.design] || 0)+1}),{'موك أب عام':0,'إعادة توجيه':0,'تفصيلي':0,'تفصيلي جزئي':0});
   for (const [label,count] of Object.entries(counts)) {
     const pattern = new RegExp(`^- ${label}: \\*\\*\\d+\\*\\* مسار(?:ات|ًا)\\.$`, 'gm');
     if (![...updated.matchAll(pattern)].length) throw Error('Missing coverage counter '+label);
     updated = updated.replace(pattern,`- ${label}: **${count}** مسارًا.`);
   }
-  return updated;
+  return eol === '\r\n' ? updated.replaceAll('\n', '\r\n') : updated;
 }
 
 export function syncTenantDesignLedger(coverage, path='docs/audits/tenant-testing-workspace-2026-09-28/REMAINING.md') {
