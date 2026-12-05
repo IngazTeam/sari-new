@@ -11,6 +11,8 @@ import { captureContextualCustomerMemory } from './customer-memory';
 import {memoryUnderstandingFixture} from '../tests/helpers/memory-understanding-fixture';
 import { resolveContextualAgent } from './contextual-agent-routing';
 import { createHash } from 'node:crypto';
+import { budgetAlternativeReply } from './price-negotiation';
+import { readReplyCatalog, searchRelevantProducts } from './sari-personality';
 
 describe.skipIf(!process.env.DATABASE_URL)('durable semantic interpretation and hostile context changes', () => {
   const q = async (sql: string, args: unknown[] = []): Promise<any> => (await (await getPool())!.execute(sql, args))[0];
@@ -19,8 +21,12 @@ describe.skipIf(!process.env.DATABASE_URL)('durable semantic interpretation and 
   const addAgent = async (name: string, role: string, merchantId = input.merchantId) => Number((await q(
     "INSERT INTO virtual_agents(merchant_id,name,role,personality_prompt,trigger_keywords) VALUES (?,?,?,?,?)",
     [merchantId, name, role, `خبرة في ${role}`, '["نعم"]'])).insertId);
+  function requestContext(messages: any[]) {
+    const parts = messages.filter(m => m.role === 'user').map(m => JSON.parse(m.content));
+    return parts.length === 1 ? parts[0] : JSON.parse(parts.slice(0, -1).map(p => p.data).join(''));
+  }
   function output(messages: any[]) {
-    const request = JSON.parse(messages[1].content), message = request.messages.at(-1);
+    const message = requestContext(messages).messages.at(-1);
     return JSON.stringify({ version: 1, intent: 'inquiring', goal: 'explain_requested_information', action: 'respond', confidence: 0.97, conditional: false, ambiguous: false, targetQuoteId: null, targetProvider: 'none', productIds: [], sessionIndex: null, requestKind: 'ordinary', sentiment: 'neutral', topicChanged: false, objection: 'none', needs: ['جدول مناسب'], unresolvedQuestions: [], summary: 'موافقة على الشرح المطلوب سابقًا.', nextStep: 'answer', evidence: [{ messageId: message.id, excerpt: message.content }] });
   }
   beforeEach(async () => {
@@ -114,6 +120,46 @@ describe.skipIf(!process.env.DATABASE_URL)('durable semantic interpretation and 
     expect(context.memory).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'budget', sourceMessageId: budget.incomingMessageId })]));
     expect(context).not.toHaveProperty('customerPhone');
   });
+  it('replays a delivered offer, then finds an affordable alternative outside the first 200 products', async () => {
+    const merchantId = input.merchantId;
+    const addProduct = async (name: string, price: number) => Number((await q(
+      "INSERT INTO products (merchantId,name,price,price_unit,currency,stock,category) VALUES (?, ?, ?, 'minor','SAR',4,'عطور')",
+      [merchantId, name, price])).insertId);
+    const original = await addProduct('عطر العنبر المركز', 45000);
+    const fillers = Array.from({ length: 205 }, (_, i) => [merchantId, `عطر العنبر ${i}`, 60000, 'minor', 1, 'عطور']);
+    await (await getPool())!.query("INSERT INTO products (merchantId,name,price,price_unit,stock,category) VALUES ?", [fillers]);
+    const alternative = await addProduct('عطر العنبر اليومي', 27500);
+    const said = async (text: string) => Number((await q(
+      "INSERT INTO messages(conversationId,direction,messageType,sender_type,isProcessed,content,aiResponse) VALUES (?,'outgoing','text','assistant',1,?,?)",
+      [input.conversationId, text, text])).insertId);
+    const offerMessageId = await said('أرشّح لك عطر العنبر المركز بسعر ٤٥٠ ريال.');
+    const objection = await incoming('غالي');
+    mocks.model.mockImplementationOnce(async messages => JSON.stringify({ ...JSON.parse(output(messages)),
+      intent: 'objecting', goal: 'understand_objection', objection: 'price', productIds: [original] }));
+    expect((await understandConversation(objection))?.analysis.priceObjectionRound).toBe(1);
+    await said('وش الحد المناسب لك؟');
+    const ceiling = await incoming('آخري ٣٠٠');
+    mocks.model.mockImplementationOnce(async messages => {
+      const context = requestContext(messages);
+      expect(context.previousPriceTurn).toEqual({ messageId: objection.incomingMessageId, round: 1 });
+      expect(context.catalog.some((p: any) => p.id === alternative)).toBe(true);
+      return JSON.stringify({ ...JSON.parse(output(messages)), intent: 'objecting', goal: 'understand_objection',
+        objection: 'price', productIds: [original], budgetAlternative: { offerMessageId, offeredProductId: original,
+          amountText: '٣٠٠', currency: 'SAR', alternativeProductId: alternative } });
+    });
+    const resolved = await understandConversation(ceiling);
+    expect(resolved?.analysis.priceObjectionRound).toBe(2);
+    const replay = await understandConversation(ceiling);
+    expect(replay?.analysis).toEqual(resolved?.analysis);
+    expect(mocks.model).toHaveBeenCalledTimes(2);
+    await withConversationUnderstanding(replay!, async () => {
+      const render = async () => budgetAlternativeReply(replay!.analysis,
+        await searchRelevantProducts(ceiling.message, await readReplyCatalog(merchantId)), ceiling.message);
+      expect(await render()).toMatch(/عطر العنبر اليومي.*بدل عطر العنبر المركز/);
+      await q('UPDATE products SET stock=0 WHERE id=? AND merchantId=?', [alternative, merchantId]);
+      expect(await render()).not.toContain('عطر العنبر اليومي');
+    });
+  });
   it('interprets only available tenant specializations and persists the contextual choice instead of a matching keyword', async () => {
     const first = await addAgent('المحاسب', 'المحاسبة'), chosen = await addAgent('نورة', 'تدريب');
     const inactive = await addAgent('معطل', 'مبيعات'), offShift = await addAgent('خارج الدوام', 'مبيعات');
@@ -127,7 +173,7 @@ describe.skipIf(!process.env.DATABASE_URL)('durable semantic interpretation and 
       const request = JSON.parse(messages[1].content);
       expect(request.agents.map((a: any) => a.id)).toEqual([first, chosen]);
       expect(request.currentAgentId).toBe(first);
-      expect(request.agents[1]).toMatchObject({ name: 'نورة', role: 'تدريب', expertise: 'خبرة في تدريب' });
+      expect(request.agents[1]).toMatchObject({ name: 'نورة', role: 'تدريب', expertise: expect.stringContaining('خبرة في تدريب') });
       expect(request.agents[0]).not.toHaveProperty('triggerKeywords');
       return JSON.stringify({ ...JSON.parse(output(messages)), virtualAgentId: chosen });
     });

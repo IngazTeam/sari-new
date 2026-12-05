@@ -191,6 +191,10 @@ const merchantUxEn: MerchantUxCopy = {
   "unverified": "Evidence unavailable or unverified"
 },
   aiCapabilities: {
+  "openaiGemini": "OpenAI handles the conversation and Gemini reviews sales replies.",
+  "providerConflict": "Replies are paused. Select OpenAI as the text provider to use Gemini sales review.",
+  "salesReview": "Sales reply review",
+  "salesReviewScope": "Gemini reviews the reply draft against the customer conversation and the names and prices retrieved from the merchant catalog.",
   "title": "AI capability routing",
   "scope": "Saved settings used at runtime. Changing the form selection only takes effect after saving.",
   "refresh": "Refresh capability status",

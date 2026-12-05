@@ -16,6 +16,10 @@ export async function ensureTestFeedbackSchema() {
       .split("--> statement-breakpoint")
       .filter(s => s.trim()))
       await c.query(statement);
+    const [columns] = await c.query<any[]>("SHOW COLUMNS FROM `testMessages` LIKE 'replySource'");
+    if (!columns[0]?.Type.includes("'catalog'")) {
+      await c.query(readFileSync("drizzle/0216_test_reply_catalog_source.sql", "utf8"));
+    }
   } finally {
     try {
       await c.query("SELECT RELEASE_LOCK(CONCAT(DATABASE(),':test-feedback'))");

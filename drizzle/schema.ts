@@ -1220,7 +1220,7 @@ export const testMessages = mysqlTable("testMessages", {
 	rating: mysqlEnum(['positive', 'negative']),
 	ratedAt: timestamp({ mode: 'string' }),
 	ratingRevision: int().notNull().default(0),
-	replySource: mysqlEnum(['model', 'guardrail']),
+	replySource: mysqlEnum(['model', 'guardrail', 'catalog']),
 	productsRecommended: text(),
 	wasClicked: tinyint().default(0).notNull(),
 	createdAt: timestamp({ mode: 'string' }).defaultNow().notNull(),

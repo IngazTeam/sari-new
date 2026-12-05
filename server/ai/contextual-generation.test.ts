@@ -3,6 +3,7 @@ const m = vi.hoisted(() => ({
   offers: [] as any[],
   call: vi.fn(),
   history: vi.fn(),
+  products: vi.fn(),
   session: vi.fn(),
   update: vi.fn(),
   create: vi.fn(),
@@ -17,6 +18,10 @@ const m = vi.hoisted(() => ({
   memory: vi.fn(),
 }));
 vi.mock("./contextual-sales-loss", () => ({ recordContextualSalesLoss: m.loss }));
+vi.mock("./escalation-relay", async original => ({
+  ...(await original<typeof import("./escalation-relay")>()),
+  hasOpenEscalation: async () => false,
+}));
 vi.mock("./openai", () => ({ callGPT4: m.call }));
 vi.mock("./contextual-agent-routing", async original => ({
   ...(await original<typeof import("./contextual-agent-routing")>()),
@@ -34,22 +39,15 @@ vi.mock("../db", async original => ({
     tone: "professional",
   }),
   getBotSettings: async () => ({}),
-  getProductsByMerchantId: async () => [
-    {
-      id: 7,
-      merchantId: 71,
-      name: "الخيار المسائي",
-      price: 12500,
-      priceUnit: "minor",
-      currency: "SAR",
-      stock: 3,
-    },
-  ],
+  getProductsByMerchantId: (...args: unknown[]) => m.products(...args),
   getActiveFaqsForBot: async () => [],
   getDiscoveredPagesByMerchantId: async () => [],
   getWebsiteAnalysesByMerchant: async () => [],
   getKnowledgeDocByMerchantId: async () => null,
 }));
+const defaultProducts = [
+  { id: 7, merchantId: 71, name: "الخيار المسائي", price: 12500, priceUnit: "minor", currency: "SAR", stock: 3 },
+];
 vi.mock("./conversation-understanding", async original => ({
   ...(await original<typeof import("./conversation-understanding")>()),
   understandConversation: m.understanding,
@@ -152,6 +150,8 @@ vi.mock("./sentiment-analysis", () => ({
 import { chatWithSari } from "./sari-personality";
 import { CONTEXTUAL_REPLY_UNAVAILABLE } from "./sales-reply-prompt";
 import { conversationUnderstandingIdentity } from "./conversation-understanding-context";
+import { validateUnderstanding, type UnderstandingInput } from "./conversation-understanding";
+import type { ConversationUnderstanding } from "./conversation-understanding-context";
 
 const input = {
   merchantId: 71,
@@ -174,6 +174,7 @@ const state = {
 };
 beforeEach(() => {
   vi.resetAllMocks();
+  m.products.mockResolvedValue(defaultProducts);
   m.offers=[];
   m.agent.mockResolvedValue(null);
   m.byaan.mockResolvedValue(null);
@@ -225,6 +226,61 @@ describe.each(["fast", "full"])(
   path => {
     beforeEach(() => {
       if (path === "fast") m.session.mockResolvedValue({ ...state });
+    });
+    it("continues the delivered offer through غالي and آخري ٣٠٠ with a fresh affordable alternative", async () => {
+      const items = [
+        { id: 7, name: "عطر العنبر المركز", price: 45000 },
+        { id: 8, name: "عطر العنبر اليومي", price: 27500 },
+        { id: 9, name: "عطر العنبر الخاص", price: 32500 },
+      ].map(p => ({ ...p, merchantId: input.merchantId, category: "عطور", currency: "SAR", priceUnit: "minor", stock: 3 }));
+      m.products.mockImplementation(async (_merchant, options) => items.filter(p => !options?.ids || options.ids.includes(p.id)));
+      const messages: UnderstandingInput['messages'] = [];
+      const catalog = items.map(p => ({ ...p, priceMinor: p.price, provider: 'local' }));
+      let prior: UnderstandingInput['previousPriceTurn'];
+      const base = m.understanding.getMockImplementation()!;
+      m.history.mockImplementation(async () => messages.map(m => ({ ...m, direction: m.role === 'user' ? 'incoming' : 'outgoing' })));
+      m.understanding.mockImplementation(async source => {
+        const opening = messages.length === 1;
+        const value = await base(source);
+        const model: ConversationUnderstanding = { ...value.analysis, intent: opening ? 'inquiring' : 'objecting',
+          goal: opening ? 'answer_then_qualify' : 'understand_objection', topicChanged: false, objection: opening ? 'none' : 'price',
+          nextStep: opening ? 'answer' : 'address_objection', productIds: [7],
+          evidence: [{ messageId: source.incomingMessageId, excerpt: source.message }], needs: ['عطر عنبر'], unresolvedQuestions: [] };
+        const analysis = validateUnderstanding(JSON.stringify(model), { messages, catalog, currentMessageId: source.incomingMessageId,
+          targets: [], previousPriceTurn: prior });
+        prior = analysis.priceObjectionRound ? { messageId: source.incomingMessageId, round: analysis.priceObjectionRound } : undefined;
+        return { ...source, analysis };
+      });
+      const reviewer = await vi.importActual<typeof import("./review-sales-response")>("./review-sales-response");
+      m.review.mockImplementation(reviewer.reviewSalesResponse);
+      const drafts = ["أرشّح لك عطر العنبر المركز بسعر ٤٥٠ ريال.", "العطر بتركيز أعلى. وش الحد المناسب لك؟"];
+      m.call.mockImplementation(async (_messages, options) => {
+        if (options.taskType === 'sari.response.critique') return JSON.stringify({ passed: true, failures: [], suggestions: '', score: 9 });
+        if (options.taskType === 'sari.response.validate') return '{"violations":[]}';
+        if (options.taskType === 'sari.reply' && drafts.length) return drafts.shift();
+        throw new Error('Unexpected model call in the negotiation transcript');
+      });
+      const observedDrafts = vi.fn();
+      async function turn(message: string) {
+        const id = messages.length + 1;
+        messages.push({ id, role: 'user', content: message });
+        const reply = await chatWithSari({ ...input, message, incomingMessageId: id, onSalesDraft: observedDrafts });
+        messages.push({ id: id + 1, role: 'assistant', content: reply, isAiReply: true });
+        return reply;
+      }
+      expect(await turn("أبي عطر عنبر")).toContain("عطر العنبر المركز");
+      expect(await turn("غالي")).toContain("وش الحد المناسب");
+      expect(prior?.round).toBe(1);
+      const last = await turn("آخري ٣٠٠");
+      expect(prior?.round).toBe(2);
+      expect(last).toContain("عطر العنبر اليومي");
+      expect(last).toMatch(/٢٧٥|275/);
+      expect(last).toContain("بدل عطر العنبر المركز");
+      expect(last).not.toMatch(/عطر العنبر الخاص|وش الحد|خصم/);
+      expect(m.call.mock.calls.filter(([, options]) => options.taskType === 'sari.reply')).toHaveLength(2);
+      expect(m.review).toHaveBeenCalledTimes(3);
+      expect(observedDrafts.mock.calls.map(([source]) => source)).toEqual(['model', 'model', 'catalog']);
+      expect(observedDrafts.mock.calls[2][2]).toEqual(expect.arrayContaining([7, 8]));
     });
     it.each([true,false])('uses only fresh promotion evidence in this turn, present=%s',async present=>{
       if(present)m.offers=[{id:81,merchantId:71,title:'CURRENT_PROMOTION_EVIDENCE',description:'Current terms',type:'percentage',value:17,scope:'products',productIds:[7],categoryIds:[],minOrderAmount:0,minQuantity:1,startsAt:null,expiresAt:null,checkedAt:new Date().toISOString(),currency:null,amountUnit:'source_unspecified',customerEligibility:'not_verified',salesAttribution:'not_verified',bannerImageUrl:null}];

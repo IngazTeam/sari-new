@@ -24,6 +24,7 @@ export function AiCapabilityCard({
 }) {
   const { t } = useTranslation();
   const names = {
+    salesReview: t("merchantUx.aiCapabilities.salesReview"),
     text: t("merchantUx.aiCapabilities.text"),
     structured: t("merchantUx.aiCapabilities.structured"),
     transcription: t("merchantUx.aiCapabilities.transcription"),
@@ -36,6 +37,7 @@ export function AiCapabilityCard({
     disabled: t("merchantUx.aiCapabilities.disabled"),
   };
   const detail = {
+    salesReview: t("merchantUx.aiCapabilities.salesReviewScope"),
     text: t("merchantUx.aiCapabilities.textScope"),
     structured: t("merchantUx.aiCapabilities.structuredScope"),
     transcription: t("merchantUx.aiCapabilities.transcriptionScope"),
@@ -66,9 +68,9 @@ export function AiCapabilityCard({
         ) : (
           <>
             <p data-ai-mode className="font-medium">
-              {manifest.mode === "mixed"
-                ? t("merchantUx.aiCapabilities.mixed")
-                : t("merchantUx.aiCapabilities.openai")}
+              {t(manifest.mode === "provider_conflict" ? "merchantUx.aiCapabilities.providerConflict"
+                : manifest.mode === "mixed" ? "merchantUx.aiCapabilities.mixed"
+                : manifest.mode === "openai_gemini" ? "merchantUx.aiCapabilities.openaiGemini" : "merchantUx.aiCapabilities.openai")}
             </p>
             <p className="text-sm text-muted-foreground">
               {t("merchantUx.aiCapabilities.budget")}
@@ -82,7 +84,7 @@ export function AiCapabilityCard({
                 >
                   <h3 className="font-semibold">{names[row.capability]}</h3>
                   <p dir="ltr" className="[overflow-wrap:anywhere]">
-                    {row.provider === "zahypi" ? "ZahyPi" : "OpenAI"} ·{" "}
+                    {{ openai: "OpenAI", zahypi: "ZahyPi", gemini: "Gemini" }[row.provider]} ·{" "}
                     {row.model}
                   </p>
                   <p data-ai-capability-state className="text-sm font-medium">

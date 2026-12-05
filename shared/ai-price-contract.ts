@@ -6,7 +6,7 @@ export const aiMoney = z.number().finite().min(0).max(1_000_000).refine(value =>
     && Math.abs(scaled - Math.round(scaled)) <= Number.EPSILON * Math.max(1, scaled) * 2;
 }, 'Use at most six decimal places');
 const identity = {
-  provider: z.enum(['openai', 'zahypi']),
+  provider: z.enum(['openai', 'zahypi', 'gemini']),
   model: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/),
 };
 const fields = {

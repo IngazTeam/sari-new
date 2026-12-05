@@ -488,7 +488,7 @@ function TestSariWorkspace({ scopeKey }: { scopeKey: string }) {
                             ? "testSariPage.guardrailSource"
                             : message.source === "model"
                               ? "testSariPage.modelSource"
-                              : "testSariPage.unknownSource"
+                              : message.source === "catalog" ? "testSariPage.catalogSource" : "testSariPage.unknownSource"
                         )}
                         {message.historyTruncated
                           ? ` · ${t("testSariPage.contextTruncated")}`

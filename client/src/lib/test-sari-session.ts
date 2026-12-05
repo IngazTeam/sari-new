@@ -1,4 +1,4 @@
-import { testDealValue } from "@shared/test-sari-workspace";
+import { testDealValue, type PreviewReplySource } from "@shared/test-sari-workspace";
 import type {
   TestFeedbackResult,
   TestRating,
@@ -13,7 +13,7 @@ export interface TestMessage {
   content: string;
   timestamp: Date;
   rating?: "positive" | "negative";
-  source?: "model" | "guardrail";
+  source?: PreviewReplySource;
   historyTruncated?: boolean;
   historyMessageCount?: number;
 }
@@ -39,7 +39,7 @@ interface TestApi {
     sender: "user" | "sari";
     content: string;
     responseTime?: number;
-    replySource?: "model" | "guardrail";
+    replySource?: PreviewReplySource;
   }): Promise<{ messageId: number }>;
   rate?(input: {
     conversationId: number;
@@ -58,7 +58,7 @@ interface TestApi {
     message: string;
   }): Promise<{
     response: string;
-    source?: "model" | "guardrail";
+    source?: PreviewReplySource;
     historyTruncated?: boolean;
     historyMessageCount?: number;
   }>;

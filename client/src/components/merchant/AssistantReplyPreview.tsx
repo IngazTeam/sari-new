@@ -293,7 +293,7 @@ export function AssistantReplyPreview({
             {t(
               result.source === "guardrail"
                 ? "testSariPage.guardrailSource"
-                : "testSariPage.modelSource"
+                : result.source === "catalog" ? "testSariPage.catalogSource" : "testSariPage.modelSource"
             )}
           </p>
           <p className="whitespace-pre-wrap text-sm leading-7 [overflow-wrap:anywhere]">

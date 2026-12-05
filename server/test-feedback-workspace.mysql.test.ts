@@ -8,6 +8,7 @@ import {
   it,
 } from "vitest";
 import { randomUUID } from "node:crypto";
+import type { PreviewReplySource } from "../shared/test-sari-workspace";
 import { closeDb, getPool } from "./db/connection";
 import {
   createDisposableMerchant,
@@ -41,7 +42,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
     afterAll(closeDb);
     const message = async (
       sender: "user" | "sari" = "sari",
-      replySource?: "model" | "guardrail"
+      replySource?: PreviewReplySource
     ) =>
       saveOwnedTestMessage(owner.merchantId, {
         conversationId,
@@ -116,6 +117,15 @@ describe.skipIf(!process.env.DATABASE_URL)(
         "guardrail"
       );
       expect(third.nextCursor).toBeNull();
+    });
+    it("restores distinct model, catalog, guardrail and legacy sources", async () => {
+      await message("sari", "model");
+      await message("sari", "catalog");
+      await message("sari", "guardrail");
+      await message("sari");
+      const saved = await readSavedTestTranscript(owner.merchantId, { conversationId, limit: 10 });
+      expect(saved.items.map(row => row.replySource)).toEqual(["model", "catalog", "guardrail", null]);
+      expect(saved.feedback.replies).toBe(3);
     });
     it("rejects foreign transcripts and feedback targets without altering them", async () => {
       const m = await message();

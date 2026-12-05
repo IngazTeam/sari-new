@@ -41,7 +41,7 @@ function AiPriceHistory({ price }: { price: AiPriceCurrent }) {
   </section>;
 }
 
-const empty = { provider: 'openai' as 'openai' | 'zahypi', model: '', version: '', input: '', output: '', flat: '0', maxInput: '', enabled: true, reference: '' };
+const empty = { provider: 'openai' as AiPriceSave['provider'], model: '', version: '', input: '', output: '', flat: '0', maxInput: '', enabled: true, reference: '' };
 export function AiPriceManager({ prices, available, onRefresh }: { prices: AiPriceCurrent[]; available: boolean; onRefresh: () => Promise<boolean> }) {
   const { t, i18n } = useTranslation();
   const [form, setForm] = useState(empty), [editing, setEditing] = useState<AiPriceCurrent | null>(null);
@@ -108,7 +108,7 @@ export function AiPriceManager({ prices, available, onRefresh }: { prices: AiPri
         <legend className="mb-2 font-semibold">{editing ? t('aiBudget.editingPrice', { version: editing.version }) : t('aiBudget.newPrice')}</legend>
         <p className="text-sm text-muted-foreground">{t('aiBudget.priceHelp')}</p>
         <div className="grid gap-3 sm:grid-cols-2">
-          <div className="min-w-0"><Label htmlFor="budget-provider">{t('aiBudget.provider')}</Label><select id="budget-provider" className="block w-full min-h-11 rounded border bg-background p-2" value={form.provider} disabled={!!editing} onChange={e => setForm({ ...form, provider: e.target.value as 'openai' | 'zahypi' })}><option value="openai">OpenAI</option><option value="zahypi">ZahyPi</option></select></div>
+          <div className="min-w-0"><Label htmlFor="budget-provider">{t('aiBudget.provider')}</Label><select id="budget-provider" className="block w-full min-h-11 rounded border bg-background p-2" value={form.provider} disabled={!!editing} onChange={e => setForm({ ...form, provider: e.target.value as AiPriceSave['provider'] })}><option value="openai">OpenAI</option><option value="gemini">Gemini</option><option value="zahypi">ZahyPi</option></select></div>
           <div className="min-w-0"><Label htmlFor="budget-model">{t('aiBudget.model')}</Label><Input className="min-h-11" id="budget-model" dir="ltr" value={form.model} disabled={!!editing} required maxLength={128} onChange={e => setForm({ ...form, model: e.target.value })} /></div>
           <div className="min-w-0"><Label htmlFor="budget-version">{t('aiBudget.version')}</Label><Input className="min-h-11" id="budget-version" value={form.version} required maxLength={80} onChange={e => setForm({ ...form, version: e.target.value })} /></div>
           <div className="min-w-0"><Label htmlFor="budget-max-input">{t('aiBudget.maxInput')}</Label><Input className="min-h-11" id="budget-max-input" type="number" min="1" max="10000000" step="1" required value={form.maxInput} onChange={e => setForm({ ...form, maxInput: e.target.value })} /></div>

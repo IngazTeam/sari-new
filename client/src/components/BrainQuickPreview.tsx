@@ -278,7 +278,7 @@ export function BrainQuickPreviewView({
               {t(
                 result.source === "guardrail"
                   ? "brainPreviewUx.guardrail"
-                  : "brainPreviewUx.model"
+                  : result.source === "catalog" ? "testSariPage.catalogSource" : "brainPreviewUx.model"
               )}
             </p>
             <p

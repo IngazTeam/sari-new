@@ -5,6 +5,7 @@
 
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
+import { geminiSalesReview } from './ai/gemini-sales-review';
 import { buildAiCapabilityManifest } from "../shared/ai-capabilities";
 import { protectedProcedure, router } from "./_core/trpc";
 import { readAiBudgetAdmin, saveAiPriceCard, aiReconciliationInput, reconcileAiReservation } from './ai/budget-admin';
@@ -130,6 +131,7 @@ export const aiSettingsRouter = router({
         textModel: usesZahyPi ? zahyPiConfig.model : settings?.model || "gpt-4o-mini",
         openaiCredential: openAiCredential.status,
         zahypiCredential: zahyPiCredential.status,
+        geminiReview: geminiSalesReview(),
       }),
       whisperModel: settings?.whisperModel || "whisper-1",
       isActive: settings?.isActive ?? true,

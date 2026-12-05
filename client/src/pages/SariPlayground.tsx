@@ -343,7 +343,7 @@ export function SariPlaygroundWorkspace({
                   ? t(
                       turn.result.source === "guardrail"
                         ? "testSariPage.guardrailSource"
-                        : "testSariPage.modelSource"
+                        : turn.result.source === "catalog" ? "testSariPage.catalogSource" : "testSariPage.modelSource"
                     )
                   : t(
                       busy

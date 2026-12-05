@@ -13,12 +13,49 @@ import { byaanSessionChoice } from './byaan-checkout-agreements';
 import { buildSariBusinessInput } from './zahypi-client';
 import { resolveSariTaskType } from './task-catalog';
 import { assertSariTaskPayload } from './task-validation';
+import { budgetAlternativeReply } from './price-negotiation';
 
 export const analysisFixture = (overrides: Partial<ConversationUnderstanding> = {}): ConversationUnderstanding => ({ version: 1, intent: 'inquiring', goal: 'explain_requested_information', action: 'respond', confidence: 0.96,
   conditional: false, ambiguous: false, targetQuoteId: null, targetProvider: 'none', productIds: [], sessionIndex: null, requestKind: 'ordinary', sentiment: 'neutral', topicChanged: false,
   objection: 'none', needs: ['موعد يناسب العمل'], unresolvedQuestions: [], summary: 'الموافقة تخص شرح الفرق بين الخيارات.', nextStep: 'answer', evidence: [{ messageId: 12, excerpt: 'نعم' }], ...overrides });
 const input = (): UnderstandingInput => ({ messages: [{ id: 10, role: 'user', content: 'دوامي مسائي' }, { id: 11, role: 'assistant', content: 'تحب أوضح الفرق؟' }, { id: 12, role: 'user', content: 'نعم' }], catalog: [{ id: 7, name: 'دورة المبيعات', provider: 'byaan_checkout' }], targets: [{ id: 19, provider: 'byaan_checkout', sourceMessageId: 10, details: {} }], currentMessageId: 12 });
 const scope = <T>(message: string, overrides: Partial<ConversationUnderstanding>, work: () => Promise<T>) => withConversationUnderstanding({ merchantId: 1, conversationId: 2, incomingMessageId: 12, message, analysis: analysisFixture(overrides) }, work);
+
+describe('a counteroffer is grounded in the customer ceiling and delivered offer', () => {
+  const original = { id: 7, name: 'عطر مركز', price: 45000, priceUnit: 'minor', currency: 'SAR', stock: 3 };
+  const alternative = { ...original, id: 8, name: 'عطر خفيف', price: 30000 };
+  const message = 'فهمتك، بس آخري ٣٠٠';
+  const plan = { offerMessageId: 11, offeredProductId: 7, alternativeProductId: 8, currency: 'SAR' as const, amountText: '٣٠٠' };
+  function resolve(changes: Partial<ConversationUnderstanding> = {}, text = message, delivered = true) {
+    const context: UnderstandingInput = { ...input(), catalog: [original, alternative].map(p => ({ ...p, provider: 'local', priceMinor: p.price })),
+      messages: [{ id: 11, role: 'assistant', content: 'عرضنا عطر مركز بسعر ٤٥٠ ريال', isAiReply: delivered },
+        { id: 12, role: 'user', content: text }] };
+    return validateUnderstanding(JSON.stringify(analysisFixture({ intent: 'objecting', goal: 'understand_objection', objection: 'price',
+      nextStep: 'address_objection', budgetAlternative: plan, evidence: [{ messageId: 12, excerpt: text }], ...changes })), context);
+  }
+  it('accepts a verified price exactly at the ceiling and formats the merchant-selected language', () => {
+    const analysis = resolve();
+    expect(budgetAlternativeReply(analysis, [original, alternative], message)).toContain('عطر خفيف');
+    expect(budgetAlternativeReply(analysis, [original, alternative], message, 'en')).toContain('300 SAR');
+    expect(budgetAlternativeReply(analysis, [original, alternative], message, 'fr')).toBeNull();
+  });
+  it.each([{ price: 30001 }, { stock: 0 }, { currency: 'USD' }, { priceUnit: 'unverified' }])('does not quote a changed or unavailable alternative %j', change => {
+    const reply = budgetAlternativeReply(resolve(), [original, { ...alternative, ...change }], message);
+    expect(reply).toContain('ما قدرت أحدد خيارًا');
+    expect(reply).not.toContain(alternative.name);
+  });
+  it.each([{ topicChanged: true }, { conditional: true }, { ambiguous: true }, { intent: 'declined' as const },
+    { nextStep: 'handoff' as const }])('leaves other customer decisions alone %j', change => {
+    expect(resolve(change).budgetAlternative).toBeUndefined();
+  });
+  it('rejects an undelivered reference, conflicting currency or a different amount', () => {
+    expect(resolve({}, message, false).budgetAlternative).toBeUndefined();
+    expect(resolve({}, 'آخري ٣٠٠ دولار').budgetAlternative).toBeUndefined();
+    expect(resolve({}, 'آخري ٣٠٠٠').budgetAlternative).toBeUndefined();
+    expect(resolve({ budgetAlternative: { ...plan, offerMessageId: 12 } }).budgetAlternative).toBeUndefined();
+    expect(resolve({ budgetAlternative: { ...plan, alternativeProductId: 99 } }).budgetAlternative?.alternativeProductId).toBeNull();
+  });
+});
 
 describe('semantic interpretation plumbing (synthetic model results, not model-quality evaluation)', () => {
   it('includes both speakers, tenant catalog and exact current message identity', () => {

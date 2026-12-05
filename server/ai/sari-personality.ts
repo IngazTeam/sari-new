@@ -6,6 +6,7 @@ import { understandConversation, understandPreview, UNDERSTANDING_UNAVAILABLE } 
 import { withConversationUnderstanding, currentConversationUnderstanding, hasConversationUnderstanding, contextualHandoffRequested, conversationUnderstandingIdentity } from './conversation-understanding-context';
 import { conversationHandoffSummary, handoffPrompt } from './conversation-handoff';
 import { reviewSalesResponse } from './review-sales-response';
+import { budgetAlternativeReply, negotiationProductIds } from './price-negotiation';
 import { buildSalesReplyMessages, CONTEXTUAL_REPLY_UNAVAILABLE } from './sales-reply-prompt';
 import { getMerchantVirtualAgent } from './virtual-agent-context';
 import { resolveContextualAgent, contextualAgentPrompt, type ContextualAgent } from './contextual-agent-routing';
@@ -959,7 +960,7 @@ export async function readReplyCatalog(merchantId: number) {
   // Fresh tenant rows, not an unrelated latest-500 window. Final availability
   // and interpreted selection still pass through searchRelevantProducts.
   return getProductsByMerchantId(merchantId, interpretation && interpretation.requestKind !== 'catalog'
-    ? { ids: interpretation.productIds } : undefined);
+    ? { ids: negotiationProductIds(interpretation) } : undefined);
 }
 
 export async function searchRelevantProducts(
@@ -975,7 +976,7 @@ export async function searchRelevantProducts(
     if (interpretation.requestKind === 'catalog') return availableProducts;
     // Resolve pronouns and preferences through the full dialogue interpretation.
     // IDs only select fresh, available records supplied by this tenant's caller.
-    return interpretation.productIds.flatMap(id => {
+    return negotiationProductIds(interpretation).flatMap(id => {
       const product = availableProducts.find(p => p.id === id);
       return product ? [product] : [];
     }).slice(0, limit);
@@ -1647,6 +1648,7 @@ type ChatWithSariParams = {
   conversationId?: number;
   incomingMessageId?: number;
   isGroupMessage?: boolean;
+  onSalesDraft?: (source: 'catalog' | 'model', draft: string, productIds: number[]) => void;
 };
 
 export function chatWithSari(params: ChatWithSariParams): Promise<string> {
@@ -1841,9 +1843,11 @@ async function _chatWithSariCore(
 
     // Get bot settings (language, tone, maxResponseLength overrides)
     let botSettingsOverridePrompt = '';
+    let replyLanguage: string | undefined;
     try {
       const { getBotSettings } = await import('../db');
       const botSettings = await getBotSettings(params.merchantId);
+      replyLanguage = botSettings?.language ?? undefined;
 
       // Language override: bot_settings.language → force AI response language
       if (botSettings.language && botSettings.language !== 'ar') {
@@ -2104,6 +2108,7 @@ async function _chatWithSariCore(
         closingHint,
         lastAssistantMessage: lastAssistantContent,
         understanding: understandingNow,
+        objectionRound: understandingNow?.priceObjectionRound,
       });
       const missionPrompt = missionToPrompt(mission);
 
@@ -2140,7 +2145,7 @@ async function _chatWithSariCore(
         effectiveIntent,
         trajectory[trajectory.length - 1] || 'neutral',
         existingSession.persuasionUsed || [],
-        { customerMessage: params.message, lastAssistantMessage: lastAssistantContent, objection: understandingNow?.objection }
+        { customerMessage: params.message, lastAssistantMessage: lastAssistantContent, objection: understandingNow?.objection, objectionRound: understandingNow?.priceObjectionRound }
       );
 
       if (persuasion.strategy !== 'none') {
@@ -2274,17 +2279,19 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
       const maxTokens = isCatalogQuery
         ? Math.min(personalitySettings.maxResponseLength * 4, 1500)
         : Math.min(personalitySettings.maxResponseLength * 2, 600);
-      let response = await callGPT4(messages, {
+      const budgetReply = budgetAlternativeReply(understandingNow, freshInjectedProducts, params.message, replyLanguage);
+      let response = budgetReply ?? await callGPT4(messages, {
         temperature: 0.7,
         maxTokens,
         taskType: 'sari.reply',
       });
 
       const fastReviewProducts = freshInjectedProducts;
+      params.onSalesDraft?.(budgetReply ? 'catalog' : 'model', response, fastReviewProducts.map(p => p.id));
       response = await reviewSalesResponse({ merchantId: params.merchantId, response, customerMessage: params.message, intent,
         conversationHistory: previousMessages,
         productNames: fastReviewProducts.map((p: any) => p.price != null ? `${p.name} (${formatProductPrice(p)})` : p.name).filter(Boolean),
-        rejectCorrection: (candidate, original) => productDenialGuard(candidate, original, fastReviewProducts),
+        rejectCorrection: (candidate, original) => productDenialGuard(candidate, original, fastReviewProducts) || !!budgetReply,
       });
 
       // Record metric (fire-and-forget)
@@ -2476,6 +2483,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
         closingHint: fullPathClosingHint,
         lastAssistantMessage: lastAssistantContent,
         understanding: understandingFull,
+        objectionRound: understandingFull?.priceObjectionRound,
       });
       missionPrompt = missionToPrompt(mission);
 
@@ -2496,7 +2504,7 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
         intent,
         sentiment?.sentiment || 'neutral',
         [],
-        { customerMessage: params.message, lastAssistantMessage: lastAssistantContent, objection: understandingFull?.objection }
+        { customerMessage: params.message, lastAssistantMessage: lastAssistantContent, objection: understandingFull?.objection, objectionRound: understandingFull?.priceObjectionRound }
       );
       arsenalPrompt = persuasion.prompt + salesPromotionsPrompt(arsenal.activePromotions ?? []);
 
@@ -2677,16 +2685,18 @@ ${sanitizeForPrompt(selectedAgent.personalityPrompt)}
     const maxTokens = isCatalogQueryFull
       ? Math.min(personalitySettings.maxResponseLength * 4, 1500)
       : Math.min(personalitySettings.maxResponseLength * 2, 600);
-    let response = await callGPT4(messages, {
+    const budgetReply = budgetAlternativeReply(currentConversationUnderstanding(params.message), productsToShow, params.message, replyLanguage);
+    let response = budgetReply ?? await callGPT4(messages, {
       temperature: 0.7, // Balanced between creativity and consistency
       maxTokens,
       taskType: 'sari.reply',
     });
 
+    params.onSalesDraft?.(budgetReply ? 'catalog' : 'model', response, (productsToShow || []).map(p => p.id));
     response = await reviewSalesResponse({ merchantId: params.merchantId, response, customerMessage: params.message, intent,
       conversationHistory: previousMessages,
       productNames: (productsToShow || []).map((p: any) => p.price != null ? `${p.name} (${formatProductPrice(p)})` : p.name).filter(Boolean),
-      rejectCorrection: (candidate, original) => productDenialGuard(candidate, original, productsToShow || []),
+      rejectCorrection: (candidate, original) => productDenialGuard(candidate, original, productsToShow || []) || !!budgetReply,
     });
 
     // Adjust response based on sentiment — AFTER validator to preserve empathy prefix

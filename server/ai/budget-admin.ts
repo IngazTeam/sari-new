@@ -19,7 +19,7 @@ export async function readAiBudgetSnapshot() {
   if (!pool) throw new Error('Database unavailable');
   const [policies] = await pool.execute<any[]>("SELECT daily_limit_micro_usd, enabled FROM ai_budget_policies WHERE scope_key='global'");
   const [periods] = await pool.execute<any[]>("SELECT limit_micro_usd, spent_micro_usd, reserved_micro_usd FROM ai_budget_periods WHERE scope_key='global' AND period_start=UTC_DATE()");
-  const [cards] = await pool.execute<any[]>("SELECT * FROM ai_price_cards WHERE provider IN ('openai', 'zahypi') ORDER BY provider, model");
+  const [cards] = await pool.execute<any[]>("SELECT * FROM ai_price_cards WHERE provider IN ('openai', 'zahypi', 'gemini') ORDER BY provider, model");
   const [unknown] = await pool.execute<any[]>("SELECT COUNT(*) AS count FROM ai_usage_reservations WHERE state='unknown'");
   const [pending] = await pool.execute<any[]>(`SELECT reservation_key, request_id, scope_key, provider, model, reserved_micro_usd, state, created_at
     FROM ai_usage_reservations WHERE state='unknown' OR (state='reserved' AND created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 15 MINUTE))

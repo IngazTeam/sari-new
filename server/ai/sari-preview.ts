@@ -32,6 +32,7 @@ import { understandPreview } from "./conversation-understanding";
 import { withConversationUnderstanding } from "./conversation-understanding-context";
 import { filterProductsAvailableForSale } from "./product-availability";
 import { buildSalesTurnPolicy } from "./sales-turn-policy";
+import { budgetAlternativeReply, negotiationProductIds } from "./price-negotiation";
 import { buildPreviewMessages } from "./preview-prompt";
 
 interface PreviewInput {
@@ -118,6 +119,8 @@ export async function previewSari(
             id: p.id,
             name: (p.nameAr || p.name).slice(0, 255),
             provider: "none",
+            ...(p.priceUnit === 'minor' && p.price != null ? { priceMinor: p.price, currency: p.currency } : {}),
+            category: p.category?.slice(0, 100), description: (p.descriptionAr || p.description)?.slice(0, 300),
           })),
           ...(input.automaticPersona
             ? {
@@ -158,7 +161,11 @@ export async function previewSari(
           ...understanding.analysis.needs,
           ...understanding.analysis.unresolvedQuestions,
         ].join("\n");
-        const products = await searchRelevantProducts(query, catalog);
+        const products = understanding.analysis.budgetAlternative
+          ? filterProductsAvailableForSale(await getProductsByMerchantId(input.merchantId, {
+              ids: negotiationProductIds(understanding.analysis),
+            })).filter(product => product.merchantId === input.merchantId)
+          : await searchRelevantProducts(query, catalog);
         const context = await buildEnhancedContextPrompt({
           merchantId: input.merchantId,
           merchantName: merchant.businessName,
@@ -203,7 +210,8 @@ export async function previewSari(
           history,
           message: input.message,
         });
-        const raw = await callGPT4(messages, {
+        const catalogReply = budgetAlternativeReply(understanding.analysis, products, input.message, bot?.language);
+        const raw = catalogReply ?? await callGPT4(messages, {
           merchantId: input.merchantId,
           userId: input.userId,
           taskType: "sari.reply",
@@ -224,7 +232,7 @@ export async function previewSari(
               ? "This is a simulation. No order, payment or handoff has been completed."
               : "هذه محاكاة فقط. لم يتم تنفيذ طلب أو دفعة مالية أو تحويل إلى الفريق."
             : response,
-          source: guarded ? "guardrail" : "model",
+          source: guarded ? "guardrail" : catalogReply ? "catalog" : "model",
           historyMessageCount: history.length,
           historyTruncated: input.historyTruncated,
           ...(selectedPersona ? { persona: selectedPersona } : {}),

@@ -19,6 +19,7 @@ export async function readConversationCatalog(c: PoolConnection, input: {
   merchantId: number;
   messages: { role: 'user' | 'assistant'; content: string }[];
   previousProductIds?: number[];
+  budgetHintMinor?: number | null;
 }): Promise<ConversationCatalogItem[]> {
   if (!Number.isSafeInteger(input.merchantId) || input.merchantId < 1) throw Error('Invalid catalogue tenant');
   const currentTerms = catalogSearchTerms(input.messages.at(-1)?.content || '');
@@ -31,6 +32,13 @@ export async function readConversationCatalog(c: PoolConnection, input: {
   if (pinned.length) {
     rankings.push(`IF(id IN (${pinned.map(() => '?').join(',')}),200,0)`);
     rankArgs.push(...pinned);
+    if (input.budgetHintMinor != null && input.budgetHintMinor > 0) {
+      rankings.push(`IF(price BETWEEN 1 AND ? AND (category,currency) IN (
+        SELECT anchor.category,anchor.currency FROM products anchor WHERE anchor.merchantId=?
+        AND anchor.category<>'' AND anchor.id IN (${pinned.map(() => '?').join(',')})
+      ),120,0)`);
+      rankArgs.push(input.budgetHintMinor, input.merchantId, ...pinned);
+    }
   }
   for (const [terms, weight] of [[currentTerms, 8], [historyTerms, 2]] as const) {
     for (const term of terms) { rankings.push(`IF(LOCATE(?,${searchable})>0,${weight},0)`); rankArgs.push(term); }

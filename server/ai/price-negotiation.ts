@@ -1,0 +1,127 @@
+import { formatMinorMoney, formatProductPrice, majorToMinor } from '../../shared/product-money';
+import type { ConversationUnderstanding } from './conversation-understanding-context';
+import type { UnderstandingInput } from './conversation-understanding';
+import type { ConversationCatalogItem } from './conversation-catalog';
+import { normalizeCustomerText } from './customer-decision';
+import { isProductAvailableForSale, type ProductAvailabilityInput } from './product-availability';
+
+function normalizeDigits(text: string) {
+  return text.replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 1632))
+    .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 1776)).replace(/٫/g, '.');
+}
+
+/** A number is only a retrieval hint until the interpreter grounds an actual ceiling in this turn. */
+export function singleAmount(text: string): number | null {
+  const amounts = normalizeDigits(text).match(/[-+]?\d+(?:[.,٬]\d+)*/g) || [];
+  if (amounts.length !== 1) return null;
+  const literal = amounts[0];
+  if (!/^(?:\d+|\d{1,3}(?:[,٬]\d{3})+)(?:\.\d{1,2})?$/.test(literal)) return null;
+  try { return majorToMinor(literal.replace(/[,٬]/g, '')); } catch { return null; }
+}
+
+function affordableSubstitute(original: ConversationCatalogItem, amount: number, analysis: ConversationUnderstanding, catalog: ConversationCatalogItem[]) {
+  const affordable = catalog.filter(p => p.id !== original.id && p.currency === original.currency &&
+    p.priceMinor != null && p.priceMinor > 0 && p.priceMinor <= amount);
+  const selected = analysis.productIds.map(id => affordable.find(p => p.id === id)).find(Boolean);
+  if (selected) return selected;
+  // When the model only resolved the reference to the original, only suggest
+  // same-category products whose catalog evidence also covers the stated need.
+  if (!original.category || !analysis.needs.length || analysis.unresolvedQuestions.length) return;
+  const phrase = (text: string) => normalizeCustomerText(normalizeDigits(text)).split(/\s+/)
+    .map(word => word.replace(/^ال(?=.{3})/, '')).join(' ').trim();
+  const needs = analysis.needs.map(phrase);
+  if (needs.some(need => !need)) return;
+  return affordable.filter(p => p.category === original.category && p.provider === original.provider)
+    .filter(p => {
+      const labels = [p.name, p.category || ''].map(name => ` ${phrase(name)} `);
+      return needs.every(need => labels.some(label => label.includes(` ${need} `)));
+    }).sort((a, b) => a.priceMinor! - b.priceMinor! || a.id - b.id)[0];
+}
+
+export function groundPriceNegotiation(analysis: ConversationUnderstanding, input: UnderstandingInput) {
+  delete analysis.priceObjectionRound;
+  let proposal = analysis.budgetAlternative;
+  delete analysis.budgetAlternative;
+  if (analysis.confidence < 0.85 || analysis.conditional || analysis.ambiguous || analysis.topicChanged ||
+      analysis.action !== 'respond' || analysis.requestKind !== 'ordinary' ||
+      !['objecting', 'hesitating', 'comparing', 'inquiring'].includes(analysis.intent) ||
+      ['handoff', 'respect_decline', 'resolve_issue'].includes(analysis.nextStep)) return;
+
+  const current = input.messages.find(m => m.id === input.currentMessageId && m.role === 'user');
+  const previous = input.previousPriceTurn;
+  if (!current) return;
+  const answered = previous && input.messages.some(m => m.isAiReply && m.id > previous.messageId && m.id < current.id);
+  if (analysis.objection === 'price') analysis.priceObjectionRound = answered ? Math.min(3, previous.round + 1) : 1;
+  // A model may return only productIds. A short, explicit ceiling can still
+  // resolve against an identified offer in the current price discussion.
+  if (!proposal && (analysis.objection === 'price' || answered && analysis.objection === 'none')) {
+    const literal = /^(?:آخري|اخري|حدي|ميزانيتي|my limit is|my max is|my budget is)\s+([\d٠-٩۰-۹][\d٠-٩۰-۹.,٬٫]*)[!؟]?$/i.exec(current.content.trim())?.[1];
+    const amount = literal ? singleAmount(literal) : null;
+    if (literal && amount !== null) {
+      // Only look back as far as the offer immediately before the price objection.
+      const priorUser = input.messages.filter(m => m.role === 'user' && m.id < current.id).at(-2);
+      for (const reply of input.messages.filter(m => m.id > (priorUser?.id ?? 0)).reverse()) {
+        if (!reply.isAiReply || reply.role !== 'assistant' || reply.id >= current.id) continue;
+        const named = input.catalog.filter(p => reply.content.includes(p.name));
+        if (!named.length) continue;
+        if (named.length === 1 && (named[0].currency === 'SAR' || named[0].currency === 'USD')) {
+          const original = named[0];
+          const alternative = affordableSubstitute(original, amount, analysis, input.catalog);
+          proposal = { offerMessageId: reply.id, offeredProductId: original.id, amountText: literal,
+            currency: named[0].currency, alternativeProductId: alternative?.id ?? null };
+        }
+        break;
+      }
+    }
+  }
+  if (!proposal || !['price', 'none'].includes(analysis.objection)) return;
+  const offer = input.messages.find(m => m.id === proposal.offerMessageId && m.role === 'assistant' && m.isAiReply && m.id < current.id);
+  const original = input.catalog.find(p => p.id === proposal.offeredProductId);
+  const amount = singleAmount(proposal.amountText);
+  const mentionsUsd = /\bUSD\b|\$|دولار/i.test(current.content);
+  const mentionsSar = /\bSAR\b|ريال|ر\.س/i.test(current.content);
+  const differentCurrency = /درهم|دينار|يورو|جنيه|\b(?:AED|EUR|GBP|KWD|QAR|OMR|BHD)\b|[€£]/i.test(current.content)
+    || mentionsUsd && proposal.currency !== 'USD' || mentionsSar && proposal.currency !== 'SAR';
+  if (!offer || !original || !offer.content.includes(original.name) || original.currency !== proposal.currency ||
+      differentCurrency || amount === null || amount <= 0 || amount !== singleAmount(current.content) || !current.content.includes(proposal.amountText)) return;
+  const alternative = input.catalog.find(p => p.id === proposal.alternativeProductId);
+  const eligible = alternative && alternative.id !== original.id && alternative.currency === proposal.currency &&
+    alternative.priceMinor != null && alternative.priceMinor > 0 && alternative.priceMinor <= amount;
+  analysis.budgetAlternative = { ...proposal, alternativeProductId: eligible ? alternative.id : null };
+  analysis.priceObjectionRound = Math.max(2, analysis.priceObjectionRound || 1);
+}
+
+export function negotiationProductIds(analysis: ConversationUnderstanding) {
+  const plan = analysis.budgetAlternative;
+  return plan ? [plan.offeredProductId, ...(plan.alternativeProductId ? [plan.alternativeProductId] : [])] : analysis.productIds;
+}
+
+type ReplyProduct = ProductAvailabilityInput & {
+  id: number; name: string; nameAr?: string | null; price: number; currency?: string | null;
+};
+
+/** Quote only a freshly re-read candidate chosen for fit. This reply never creates an offer or a discount. */
+export function budgetAlternativeReply(analysis: ConversationUnderstanding | undefined, products: readonly ReplyProduct[], message: string, language?: string | null) {
+  const plan = analysis?.budgetAlternative;
+  if (!plan || (language && !['ar', 'en', 'both'].includes(language))) return null;
+  const arabic = language === 'ar' || language !== 'en' && /[\u0600-\u06ff]/.test(message);
+  const locale = arabic ? 'ar-SA' : 'en-US';
+  const amount = singleAmount(plan.amountText);
+  if (amount === null) return null;
+  const budget = formatMinorMoney(amount, plan.currency, locale);
+  const original = products.find(p => p.id === plan.offeredProductId);
+  const alternative = products.find(p => p.id === plan.alternativeProductId);
+  const label = (p: ReplyProduct) => arabic ? p.nameAr || p.name : p.name;
+  const eligible = (p?: ReplyProduct): p is ReplyProduct => !!p && isProductAvailableForSale(p) &&
+    p.currency === plan.currency && p.priceUnit === 'minor' && Number.isSafeInteger(p.price) && p.price > 0 && p.price <= amount;
+  if (eligible(original)) return arabic
+    ? `الخيار اللي عرضته عليك، ${label(original)}، سعره ${formatProductPrice(original, locale)} ويدخل ضمن ميزانيتك. يناسبك نكمل عليه؟`
+    : `The ${label(original)} I showed you is ${formatProductPrice(original, locale)}, within your budget. Would you like to go with it?`;
+  if (!eligible(alternative)) return arabic
+    ? `فهمت، حدّك ${budget}. ما قدرت أحدد خيارًا مناسبًا بهذا المبلغ من الخيارات اللي راجعتها. وش أهم ميزة تبغى نحافظ عليها لو وسّعنا البحث؟`
+    : `Your limit is ${budget}. I couldn't confirm a suitable option within it from the items I checked. Which feature should I keep if we broaden the search?`;
+  const price = formatProductPrice(alternative, locale);
+  return arabic
+    ? `بحدود ${budget}، أرشّح لك ${label(alternative)} بسعر ${price}${original ? ` بدل ${label(original)} اللي عرضته عليك` : ''}. تحب أوضح لك تفاصيله؟`
+    : `With your ${budget} limit, I'd suggest ${label(alternative)} at ${price}${original ? ` instead of the ${label(original)} I showed you` : ''}. Would you like its details?`;
+}

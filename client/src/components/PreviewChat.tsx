@@ -1,4 +1,5 @@
 import { TestSariSession } from "@/lib/test-sari-session";
+import type { PreviewReplySource } from "@shared/test-sari-workspace";
 import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -12,7 +13,7 @@ interface Message {
   sender: "user" | "bot";
   text: string;
   timestamp: Date;
-  source?: "model" | "guardrail";
+  source?: PreviewReplySource;
   historyTruncated?: boolean;
 }
 
@@ -264,7 +265,7 @@ export default function PreviewChat({
                   {t(
                     message.source === "guardrail"
                       ? "testSariPage.guardrailSource"
-                      : "testSariPage.modelSource"
+                      : message.source === "catalog" ? "testSariPage.catalogSource" : "testSariPage.modelSource"
                   )}
                   {message.historyTruncated
                     ? ` · ${t("testSariPage.contextTruncated")}`

@@ -2213,6 +2213,7 @@
     "testingScope": "This is a test session. Recorded deals are simulations and do not create orders or payments.",
     "contextLimit": "Replies use store knowledge and up to 20 previous test-session messages (16,000 characters maximum). Example introductions are read-only and are not sent automatically.",
     "modelSource": "Model reply · simulation",
+    "catalogSource": "Catalog reply · simulation",
     "guardrailSource": "Safety notice · not a sales performance rating",
     "contextTruncated": "Context limited to recent messages",
     "ratingScope": "Your test reply feedback is saved after the server confirms it. The share uses replies you rated in this session; it is not customer satisfaction or sales proficiency.",

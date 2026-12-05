@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { testConversationId } from "./test-sari-workspace";
+import { testConversationId, type PreviewReplySource } from "./test-sari-workspace";
 export const testSessionListInput = z
   .object({
     beforeId: testConversationId.optional(),
@@ -35,7 +35,7 @@ export type SavedTestMessage = {
   sender: "user" | "sari";
   content: string;
   sentAt: string;
-  replySource: "model" | "guardrail" | null;
+  replySource: PreviewReplySource | null;
   responseTime: number | null;
   rating: TestRating;
   ratingRevision: number;

@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+export const previewReplySource = z.enum(["model", "guardrail", "catalog"]);
+export type PreviewReplySource = z.infer<typeof previewReplySource>;
+
 export const testConversationId = z.number().int().positive().max(2147483647);
 export const testSessionInput = z.object({ requestId: z.uuid() }).strict();
 export const testMessageInput = z
@@ -9,7 +12,7 @@ export const testMessageInput = z
     sender: z.enum(["user", "sari"]),
     content: z.string().trim().min(1).max(5000),
     responseTime: z.number().int().min(0).max(3600000).optional(),
-    replySource: z.enum(["model", "guardrail"]).optional(),
+    replySource: previewReplySource.optional(),
   })
   .strict()
   .refine(
@@ -28,13 +31,13 @@ export const quickPreviewInput = z
   .strict();
 export interface PreviewReply {
   response: string;
-  source: "model" | "guardrail";
+  source: PreviewReplySource;
   historyMessageCount: number;
   historyTruncated: boolean;
 }
 export const previewReplyResult = z.object({
   response: z.string().trim().min(1).max(5000),
-  source: z.enum(["model", "guardrail"]),
+  source: previewReplySource,
   historyMessageCount: z.number().int().min(0),
   historyTruncated: z.boolean(),
 });

@@ -16,6 +16,7 @@ import { AiBudgetError, withAiBudget, promptBudgetShape, durableAiRequestId, typ
 import { AUXILIARY_AI_ROUTES } from '../../shared/ai-capabilities';
 import { resolveAuxiliaryAiRoute, assertAuxiliaryAiRouteCurrent } from './auxiliary-routing';
 
+import { geminiSalesReview } from './gemini-sales-review';
 const OPENAI_API_URL = 'https://api.openai.com/v1';
 
 // ═══════════════════════════════════════════════════════════════
@@ -173,6 +174,16 @@ export async function callGPT4(
     throw new Error('AI services are disabled by an administrator');
   }
 
+  const gemini = geminiSalesReview();
+  if (gemini && runtimeConfig.provider !== 'openai') {
+    throw new Error('Select OpenAI as the central text provider for the Gemini sales review configuration');
+  }
+  if (gemini && budgetTask === 'sari.response.critique') {
+    if (!gemini.hasKey || !gemini.model) throw new Error('Gemini sales review configuration is incomplete');
+    return fetchWithTimeout(process.env.GEMINI_API_KEY!.trim(), messages, gemini.model, temperature,
+      maxTokens, 25_000, budgetIdentity, budgetTask, options?.lifecycle, 'gemini');
+  }
+
   if (runtimeConfig.provider === 'zahypi') {
     const inheritedContext = getOptionalZahyPiRequestContext();
     const explicitContext = options?.merchantId !== undefined
@@ -302,16 +313,19 @@ async function fetchWithTimeout(
   merchantId: number | string | undefined,
   taskType: string,
   lifecycle?: AiBudgetLifecycle<string>,
+  provider: 'openai' | 'gemini' = 'openai',
 ): Promise<string> {
-  const completion = await withAiBudget({ merchantId, provider: 'openai', model, taskType,
+  const endpoint = provider === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/openai' : OPENAI_API_URL;
+  const completion = await withAiBudget({ merchantId, provider, model, taskType,
     ...promptBudgetShape(messages), maxOutputTokens: maxTokens }, async attempt => {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   const startTime = Date.now();
 
   try {
-    const response = await fetch(`${OPENAI_API_URL}/chat/completions`, {
+    const response = await fetch(`${endpoint}/chat/completions`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`,
@@ -326,22 +340,21 @@ async function fetchWithTimeout(
       signal: controller.signal,
     });
 
-    clearTimeout(timeoutId);
-
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
-      throw new Error(`OpenAI API Error ${response.status}`);
+      throw new Error(`${provider} API Error ${response.status}`);
     }
 
     const data: ChatCompletionResponse = await response.json();
     const content = data.choices[0]?.message?.content;
 
-    if (!content || content.trim().length === 0) {
-      throw new Error('OpenAI returned empty response');
+    if (typeof content !== 'string' || content.trim().length === 0) {
+      throw new Error(`${provider} returned empty response`);
     }
 
     // Log usage stats (fire-and-forget — non-blocking)
-    if (data.usage) {
+    // Gemini usage is settled by the provider-specific ledger below.
+    if (provider === 'openai' && data.usage) {
       import('../db_ai_settings').then(({ logAiUsage, estimateCost }) => {
         return logAiUsage({
           merchantId: typeof merchantId === 'number' ? merchantId : null,
@@ -359,13 +372,11 @@ async function fetchWithTimeout(
 
     return data;
   } catch (error: any) {
-    clearTimeout(timeoutId);
-
     if (error.name === 'AbortError') {
-      throw new Error(`OpenAI timeout after ${timeoutMs / 1000}s (model: ${model})`);
+      throw new Error(`${provider} timeout after ${timeoutMs / 1000}s (model: ${model})`);
     }
     throw error;
-  }
+  } finally { clearTimeout(timeoutId); }
   }, data => data.usage, lifecycle && {
     requestId: lifecycle.requestId,
     beforeDispatch: attempt => lifecycle.beforeDispatch(attempt),
