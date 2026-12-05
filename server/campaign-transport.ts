@@ -7,7 +7,8 @@ import { getPool } from './db/connection';
 import { assertRuntimeSchema } from './db/schema-readiness';
 import { databaseTimeEpoch } from './db/time';
 import { decryptSecret } from './security/secrets';
-import { hasActiveCampaignConsent, isQuietHours, withCampaignOptOutNotice } from './automation/campaign-guard';
+import { parseCampaignAudience, CampaignTargetingError } from '../shared/campaign-audience';
+import { campaignPhoneLookupForms, hasActiveCampaignConsent, isQuietHours, withCampaignOptOutNotice } from './automation/campaign-guard';
 import type { SendMerchantWhatsAppInput, WhatsAppProviderConfig } from './channels/whatsapp/types';
 
 export type CampaignTransportGuard = { campaignId:number; deliveryId:number; token:string };
@@ -56,6 +57,14 @@ export async function withCampaignTransportAuthority<T>(input:SendMerchantWhatsA
     if(!campaign || campaign.status!=='sending' || input.text!==withCampaignOptOutNotice(campaign.message)
       || input.kind!==(campaign.imageUrl?'image':'text') || (input.mediaUrl??null)!==(campaign.imageUrl||null)
       || (input.fileName??null)!==(campaign.imageUrl?'campaign.jpg':null))return await denied();
+    const segment=parseCampaignAudience(campaign.targetAudience).segmentTag;
+    if(segment){
+      const forms=campaignPhoneLookupForms(input.to);
+      const [profiles]=await c.execute<RowDataPacket[]>(`SELECT segment_tag FROM customer_profiles
+        WHERE merchant_id=? AND customer_phone IN (${forms.map(()=>'?').join(',')}) AND last_scored_at IS NOT NULL
+        ORDER BY last_scored_at DESC,id DESC LIMIT 1 FOR SHARE`,[input.merchantId,...forms]);
+      if(profiles[0]?.segment_tag!==segment)return await denied();
+    }
     const occasionAuthority=await lockCampaignOccasionAuthority(c,merchant,campaign,'dispatch');
     const weeklyAuthority=await lockCampaignScheduledAuthority(c,merchant,campaign,'dispatch');
     if(weeklyAuthority&&weeklyAuthority.contract.instanceId!==instanceId)return await denied();
@@ -91,5 +100,5 @@ export async function withCampaignTransportAuthority<T>(input:SendMerchantWhatsA
     if(weeklyAuthority&&!validScheduledDeliveryWindow(weeklyAuthority,new Date()))return await denied();
     const result=await dispatch(c);
     committing=true;await c.commit();return {allowed:true,result};
-  }catch(error){if(committing)reusable=false;else try{await c.rollback();}catch{reusable=false;}if(error instanceof OccasionAuthorizationDenied||error instanceof ScheduledMessageAuthorityDenied)return {allowed:false};throw error;}finally{if(reusable)c.release();else c.destroy();}
+  }catch(error){if(committing)reusable=false;else try{await c.rollback();}catch{reusable=false;}if(error instanceof CampaignTargetingError||error instanceof OccasionAuthorizationDenied||error instanceof ScheduledMessageAuthorityDenied)return {allowed:false};throw error;}finally{if(reusable)c.release();else c.destroy();}
 }

@@ -3,10 +3,12 @@ import React,{act} from 'react';import {createRoot,type Root} from 'react-dom/cl
 import {Router,Route} from 'wouter';import {memoryLocation} from 'wouter/memory-location';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {campaignReportWorkspaceAr as ar,campaignReportWorkspaceEn as en} from '../client/src/locales/campaign-report-workspace';
-const m=vi.hoisted(()=>({actor:7,merchant:20,language:'en',query:{} as any,read:vi.fn(),export:vi.fn(),download:vi.fn(),retry:vi.fn(),auth:vi.fn()}));
-vi.mock('@/lib/trpc',()=>({trpc:{auth:{me:{useQuery:(_:any,options:any)=>{m.auth(options);return {data:{id:m.actor}};}}},merchants:{getCurrent:{useQuery:()=>({data:{id:m.merchant}})}},campaigns:{reportWorkspace:{useQuery:(input:any,options:any)=>{m.read(input,options);return {...m.query,data:typeof m.query.data==='function'?m.query.data(input):m.query.data};}}},useUtils:()=>({campaigns:{reportExport:{fetch:m.export}}})}}));
+import merchantUxAr from '../client/src/locales/merchant-ux.ar';
+import merchantUxEn from '../client/src/locales/merchant-ux.en';
+const m=vi.hoisted(()=>({actor:7,merchant:20,language:'en',query:{} as any,read:vi.fn(),export:vi.fn(),download:vi.fn(),retry:vi.fn(),auth:vi.fn(),trial:vi.fn(),cost:vi.fn()}));
+vi.mock('@/lib/trpc',()=>({trpc:{auth:{me:{useQuery:(_:any,options:any)=>{m.auth(options);return {data:{id:m.actor}};}}},merchants:{getCurrent:{useQuery:()=>({data:{id:m.merchant}})}},campaigns:{marketTrial:{useQuery:m.trial},marketTrialCost:{useMutation:()=>({mutate:m.cost})},reportWorkspace:{useQuery:(input:any,options:any)=>{m.read(input,options);return {...m.query,data:typeof m.query.data==='function'?m.query.data(input):m.query.data};}}},useUtils:()=>({campaigns:{reportExport:{fetch:m.export}}})}}));
 vi.mock('@/lib/campaign-report-csv',()=>({downloadCampaignReportCsv:m.download}));
-vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:m.language},t:(key:string,values:Record<string,unknown>={})=>{const copy=m.language==='ar'?ar:en;return (copy[key.split('.').at(-1) as keyof typeof en]??key).replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));}})}));
+vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:m.language},t:(key:string,values:Record<string,unknown>={})=>{const copy:Record<string,string>=key.startsWith('merchantUx.salesSector.')?(m.language==='ar'?merchantUxAr:merchantUxEn).salesSector:(m.language==='ar'?ar:en);return (copy[key.split('.').at(-1) as keyof typeof en]??key).replace(/{{(\w+)}}/g,(_,name)=>String(values[name]??''));}})}));
 vi.mock('@/components/merchant/WorkspaceState',()=>({WorkspaceState:({kind,onRetry}:any)=><div data-state={kind}>{kind}<button onClick={onRetry}>retry</button></div>,workspaceFailureKind:(error:any)=>error?.data?.code==='FORBIDDEN'?'forbidden':'error'}));
 import CampaignReport from '../client/src/pages/merchant/CampaignReport';
 import {campaignReportId,campaignReportNavigation} from '../client/src/lib/campaign-report-navigation';
@@ -24,6 +26,18 @@ const navigate=(path:string)=>act(async()=>memory.navigate(path));
 beforeEach(()=>{vi.clearAllMocks();Object.assign(globalThis,{React,IS_REACT_ACT_ENVIRONMENT:true});m.actor=7;m.merchant=20;m.language='en';m.query={data:fixture,error:null,isLoading:false,isFetching:false,refetch:m.retry};m.export.mockImplementation(async input=>full(input));memory=memoryLocation({path:'/merchant/campaigns/7/report',record:true});container=document.createElement('div');document.body.append(container);root=createRoot(container);});
 afterEach(async()=>{await act(async()=>root.unmount());container.remove();vi.useRealTimers();vi.restoreAllMocks();});
 describe('actual campaign report page',()=>{
+ it.each(['ar','en'])('displays observed offer results in %s and hides data from another session',async lang=>{
+   m.language=lang;
+   m.query.data=(input:any)=>{const data=fixture(input);return {...data,campaign:{...data.campaign,marketMeasurement:true}};};
+   const trial={actorId:7,merchantId:20,campaignId:7,endsAt:'2026-10-29T00:00:00.000Z',closed:true,unresolved:false,observedDifferencePp:25,
+     groups:[{arm:'offer',assigned:4,scored:2,buyers:1,amounts:[{currency:'SAR',netMinor:5000,marginMinor:null}]}],marginDifferences:[]};
+   const labels=(lang==='ar'?merchantUxAr:merchantUxEn).salesSector;
+   m.trial.mockReturnValue({data:trial});await render();
+   expect(container.textContent).toContain(labels.trialTitle);expect(container.textContent).toContain(labels.trialUnknown);
+   expect(container.textContent).not.toContain('merchantUx.salesSector.');
+   m.trial.mockReturnValue({data:{...trial,actorId:99}});await render();
+   expect(container.textContent).not.toContain(labels.trialTitle);expect(container.textContent).toContain(labels.trialAwaiting);
+ });
  it('shows scoped recipient evidence and held quota without claiming delivery',async()=>{await render();expect(container.textContent).toContain(en.basis);expect(container.querySelectorAll('.cr-records>li')).toHaveLength(25);expect(container.textContent).toContain(en.quotaHeld);expect(container.textContent).toContain(en.reasonUncertain);expect(m.download).not.toHaveBeenCalled();});
  it('restores the section, filters and page from a shared link',async()=>{memory.navigate('/merchant/campaigns/7/report?view=results&status=failed&q=966&page=2&lang=en');await render();expect(m.read.mock.calls.at(-1)?.[0]).toEqual({id:7,view:'results',status:'failed',search:'966',page:2});expect(container.textContent).toContain(en.outOfRange);await click(button(en.first));expect(memory.history?.at(-1)).toBe('/merchant/campaigns/7/report?view=results&status=failed&q=966&lang=en');});
  it('changes sections with a valid status and restores browser navigation',async()=>{memory.navigate('/merchant/campaigns/7/report?status=manual_review&page=2&lang=en');await render();await click(button(en.results));expect(m.read.mock.calls.at(-1)?.[0]).toMatchObject({view:'results',status:'all',page:1});expect(memory.history?.at(-1)).toContain('lang=en');await navigate('/merchant/campaigns/7/report?status=manual_review');expect(m.read.mock.calls.at(-1)?.[0]).toMatchObject({view:'recipients',status:'manual_review'});});

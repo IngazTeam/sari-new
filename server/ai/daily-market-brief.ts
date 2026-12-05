@@ -220,6 +220,7 @@ export async function draftApprovedBriefCampaign(
     message: string;
     imageUrl?: string;
     targetAudience?: string;
+    measureOffer?: boolean;
   }
 ) {
   const payload = [
@@ -229,7 +230,7 @@ export async function draftApprovedBriefCampaign(
     input.targetAudience || null,
   ];
   const request = createHash("sha256")
-    .update(JSON.stringify(payload))
+    .update(JSON.stringify(input.measureOffer ? [...payload,"market-trial.v1"] : payload))
     .digest("hex");
   return checkoutTransaction(async c => {
     const [rows] = await c.execute<any[]>(
@@ -261,9 +262,9 @@ export async function draftApprovedBriefCampaign(
     )
       throw Error("Recommendation expired");
     const [created] = await c.execute<any>(
-      `INSERT INTO campaigns(merchantId,name,message,imageUrl,targetAudience,status,sentCount,totalRecipients)
-      VALUES(?,?,?,?,?,'draft',0,0)`,
-      [merchant, ...payload]
+      `INSERT INTO campaigns(merchantId,name,message,imageUrl,targetAudience,status,sentCount,totalRecipients,market_measurement)
+      VALUES(?,?,?,?,?,'draft',0,0,?)`,
+      [merchant, ...payload, Number(input.measureOffer === true)]
     );
     await c.execute(
       "UPDATE sales_market_briefs SET campaign_id=?,campaign_request=? WHERE id=? AND merchant_id=?",

@@ -175,6 +175,7 @@ export type MerchantUxCopy = {
   followupPolicy: CopySection<readonly ['title', 'description', 'enabled', 'disableHint', 'timezone', 'timezoneHint',
     'weeklyLimit', 'startHour', 'endHour', 'scope', 'invalid', 'loading', 'loadFailed', 'refresh', 'saving', 'save', 'readOnly', 'failed', 'saved']>;
   salesSector: CopySection<readonly ['title', 'description', 'general', 'training', 'recruitment', 'store', 'loading', 'loadFailed',
+    'trialOptIn','trialTitle','trialScope','trialCounts','trialMoney','trialOffer','trialControl','trialDifference','trialMarginDifference','trialUnknown','trialRefundPending','trialGroup','trialCurrency','trialRecordCosts','trialCostsHelp','trialCosts','trialEvidence','trialError','trialAwaiting',
     'briefDraft', 'briefReport',
     'opportunityName','opportunityStage','opportunityReview','opportunityProducts',
     'replenishmentCategory', 'replenishmentDays',

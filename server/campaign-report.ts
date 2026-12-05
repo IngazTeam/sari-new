@@ -48,7 +48,7 @@ async function readReport(actorId:number,merchantId:number,selection:CampaignRep
     const db=await getDb();if(!db)throw new CampaignReportUnavailableError();
     return await db.transaction(async tx=>{
       const read=async(query:SQL)=>{const result=await tx.execute(query);if(!Array.isArray(result[0]))throw new CampaignReportUnavailableError();return result[0] as Row[];};
-      const campaignRows=await read(sql`SELECT c.id,c.name,c.message,c.imageUrl,c.status,c.createdAt,c.scheduledAt,c.totalRecipients,c.sentCount,m.timezone
+      const campaignRows=await read(sql`SELECT c.id,c.name,c.message,c.imageUrl,c.status,c.createdAt,c.scheduledAt,c.totalRecipients,c.sentCount,c.market_measurement,m.timezone
         FROM campaigns c INNER JOIN merchants m ON m.id=c.merchantId WHERE c.id=${selection.id} AND c.merchantId=${merchantId}`);
       if(!campaignRows.length)throw new CampaignReportMissingError();const c=one(campaignRows);
       let timezone:string|null=c.timezone||'Asia/Riyadh';try{new Intl.DateTimeFormat('en',{timeZone:timezone!});}catch{timezone=null;}
@@ -76,7 +76,7 @@ async function readReport(actorId:number,merchantId:number,selection:CampaignRep
       const results={total:integer(logCounts.total),success:integer(logCounts.success),failed:integer(logCounts.failed),pending:integer(logCounts.pending),excludedLinks};
       const recipients={total:integer(queueCounts.total),pending:integer(queueCounts.pending),processing:integer(queueCounts.processing),sent:integer(queueCounts.sent),failed:integer(queueCounts.failed),suppressed:integer(queueCounts.suppressed),manualReview:integer(queueCounts.manualReview)};
       return (exporting?campaignReportExportSchema:campaignReportSchema).parse({actorId,merchantId,canManage:false,selection,checkedAt:now.toISOString(),timezone,
-        campaign:{id:integer(c.id),name:c.name,message:c.message,imageUrl:c.imageUrl,status:c.status,createdAt:iso(c.createdAt),scheduledAt:c.scheduledAt?iso(c.scheduledAt):null,recipients:integer(c.totalRecipients),accepted:integer(c.sentCount),basis:'stored_campaign_counters'},
+        campaign:{...(Number(c.market_measurement)===1 ? {marketMeasurement:true} : {}),id:integer(c.id),name:c.name,message:c.message,imageUrl:c.imageUrl,status:c.status,createdAt:iso(c.createdAt),scheduledAt:c.scheduledAt?iso(c.scheduledAt):null,recipients:integer(c.totalRecipients),accepted:integer(c.sentCount),basis:'stored_campaign_counters'},
         summary:{results:{...results,successRate:results.total?Math.round(results.success/results.total*1000)/10:0},recipients},pagination:{page:selection.page,pageSize,total,pages:Math.ceil(total/pageSize)},rows});
     },{isolationLevel:'repeatable read',accessMode:'read only'});
   }catch(error){if(error instanceof CampaignReportMissingError||error instanceof CampaignReportExportLimitError)throw error;throw new CampaignReportUnavailableError();}

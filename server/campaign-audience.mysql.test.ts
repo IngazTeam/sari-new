@@ -3,6 +3,7 @@ import { getPool, closeDb } from './db/connection';
 import { createDisposableMerchant, cleanupDisposableMerchants } from './tests/helpers/disposable-merchant';
 import { readCampaignAudience, requireCompleteCampaignAudience, CampaignAudienceLimitError } from './campaign-audience';
 import { filterCampaignAudience } from '../shared/campaign-audience';
+import {generateMerchantCampaignProposals} from './ai/lead-scoring-engine';
 import { normalizeCampaignPhone } from './automation/campaign-guard';
 
 describe.skipIf(!process.env.DATABASE_URL)('campaign audience snapshot on disposable local tenants', () => {
@@ -16,6 +17,22 @@ describe.skipIf(!process.env.DATABASE_URL)('campaign audience snapshot on dispos
   afterEach(async () => { vi.restoreAllMocks(); await cleanupDisposableMerchants([owner.userId, other.userId]); });
   afterAll(closeDb);
 
+  it('uses the latest scored segment under this tenant and reopens a proposal once its audience returns',async()=>{
+    await insert('0500000001');await insert('0500000002');
+    const m=owner.merchantId,p='966500000001';
+    await q("INSERT INTO customer_profiles(merchant_id,customer_phone,segment_tag,last_scored_at) VALUES (?,?,'price_sensitive',UTC_TIMESTAMP(3)),(?,?,'vip_repeat',UTC_TIMESTAMP(3)),(?,?,'price_sensitive',UTC_TIMESTAMP(3))",[m,p,m,'966500000002',other.merchantId,'966500000002']);
+    expect((await audience({segmentTag:'price_sensitive'})).customers.map(c=>c.customerPhone)).toEqual([p]);
+    await q("INSERT INTO campaign_consent_state(merchant_id,customer_phone,status,consent_version,source,evidence_digest,last_decided_at) VALUES (?,?,'granted','fixture','fixture',REPEAT('a',64),UTC_TIMESTAMP(3))",[m,p]);
+    const proposals=()=>generateMerchantCampaignProposals(m);
+    expect((await proposals()).some((r:any)=>r.segment_tag==='price_sensitive')).toBe(true);
+    await q("UPDATE customer_profiles SET segment_tag='vip_repeat' WHERE merchant_id=? AND customer_phone=?",[m,p]);
+    expect((await audience({segmentTag:'price_sensitive'})).customers).toEqual([]);
+    expect((await proposals()).some((r:any)=>r.segment_tag==='price_sensitive')).toBe(false);
+    await q("UPDATE customer_profiles SET segment_tag='price_sensitive' WHERE merchant_id=? AND customer_phone=?",[m,p]);
+    expect((await proposals()).some((r:any)=>r.segment_tag==='price_sensitive'&&r.target_customer_count===1)).toBe(true);
+    await q("UPDATE campaign_consent_state SET status='withdrawn' WHERE merchant_id=?",[m]);
+    expect(await proposals()).toEqual([]);
+  });
   it('counts and selects beyond the old 500-conversation ceiling', async () => {
     const args = Array.from({ length: 620 }, (_, i) => [owner.merchantId, String(99900000000 + i), i === 0 ? 7 : 0]);
     await q(`INSERT INTO conversations (merchantId, customerPhone, purchaseCount) VALUES ${args.map(() => '(?,?,?)').join(',')}`, args.flat());

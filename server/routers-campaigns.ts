@@ -60,6 +60,7 @@ import {
 
 import { campaignAudienceSchema, parseCampaignAudience } from '../shared/campaign-audience';
 import { CampaignAudienceLimitError, readCampaignAudience, requireCompleteCampaignAudience } from './campaign-audience';
+import {marketTrialReadout,recordMarketTrialCost,trialCostInput} from './ai/market-trial';
 import { campaignDefinitionKey } from './campaign-definition';
 import { assertCampaignContent, CampaignContentError } from './campaign-content';
 import { CampaignCapacityUnavailableError } from './campaign-capacity';
@@ -158,9 +159,14 @@ export const campaignsRouter = router({
         }),
 
     // Create new campaign — targetAudience is now stored as JSON
+    marketTrial: permissionProcedure('analytics.read').input(z.object({campaignId:campaignIdSchema}).strict())
+        .query(({ctx,input})=>marketTrialReadout(ctx.user.id,ctx.merchantId,input.campaignId)),
+    marketTrialCost: permissionProcedure('campaigns.manage').input(trialCostInput)
+        .mutation(({ctx,input})=>recordMarketTrialCost(ctx.merchantId,ctx.user.id,input)),
     create: permissionProcedure('campaigns.manage')
         .input(z.object({
             marketBriefId: z.number().int().positive().optional(),
+            measureOffer: z.boolean().optional(),
             name: z.string().trim().min(1).max(255),
             message: z.string().trim().min(1).max(3800),
             imageUrl: campaignImageUrlSchema.optional(),
@@ -178,6 +184,7 @@ export const campaignsRouter = router({
             }
 
             requireCampaignContent(input.message, input.imageUrl);
+            if (input.measureOffer && !input.marketBriefId) throw new TRPCError({code:'BAD_REQUEST',message:'Approved market recommendation required'});
             if (input.marketBriefId !== undefined) {
                 if (input.scheduledAt) throw new TRPCError({code:'BAD_REQUEST',message:'Create a draft before scheduling the campaign'});
                 const {draftApprovedBriefCampaign} = await import('./ai/daily-market-brief');
@@ -372,8 +379,9 @@ export const campaignsRouter = router({
                 });
             }
 
+            let queuedCount: number;
             try {
-                await enqueueCampaignDeliveries({
+                const admission=await enqueueCampaignDeliveries({
                     campaignId: input.id,
                     merchantId: merchant.id,
                     expectedDefinition: definition,
@@ -382,6 +390,7 @@ export const campaignsRouter = router({
                         phone: recipient.canonicalPhone,
                     })),
                 });
+                queuedCount=admission.queued;
             } catch (error) {
                 if (error instanceof CampaignContentError) throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
                 if (error instanceof CampaignDispatchConflictError) {
@@ -393,7 +402,7 @@ export const campaignsRouter = router({
             return {
                 success: true,
                 message: 'Campaign was queued for durable delivery',
-                totalRecipients: eligibleRecipients.length,
+                totalRecipients: queuedCount,
                 blockedRecipients,
                 warnings: guardWarnings,
             };

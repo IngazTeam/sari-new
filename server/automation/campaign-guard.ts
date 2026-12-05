@@ -51,7 +51,7 @@ export function normalizeCampaignPhone(phone: string): string | null {
   return digits;
 }
 
-function campaignPhoneLookupForms(phone: string): string[] {
+export function campaignPhoneLookupForms(phone: string): string[] {
   const forms = new Set([phone, `+${phone}`, `00${phone}`]);
   if (/^9665\d{8}$/.test(phone)) {
     forms.add(`0${phone.slice(3)}`);

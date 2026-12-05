@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
 export const campaignRecipientLimit = 2_000;
+export const campaignSegmentSchema=z.enum(['hot_ready_to_buy','vip_repeat','high_intent_delayed','price_sensitive','post_purchase_upsell','dormant_winback','new_lead']);
 export const campaignAudienceSchema = z.object({
+  segmentTag: campaignSegmentSchema.optional(),
   lastActivityDays: z.number().int().min(1).max(3650).optional(),
   purchaseCountMin: z.number().int().min(0).max(1_000_000).optional(),
   purchaseCountMax: z.number().int().min(0).max(1_000_000).optional(),
@@ -30,13 +32,14 @@ export function campaignAudienceClock(now = new Date()) {
   return Math.floor(now.getTime() / 1_000) * 1_000;
 }
 
-export function filterCampaignAudience<T extends { lastActivityAt?: Date | string | null; purchaseCount: number }>(
+export function filterCampaignAudience<T extends { lastActivityAt?: Date | string | null; purchaseCount: number; segmentTag?: string | null }>(
   customers: T[], targetAudience: string | null | undefined, now = new Date(),
 ): T[] {
   const filters = parseCampaignAudience(targetAudience);
   const through = campaignAudienceClock(now);
   const cutoff = filters.lastActivityDays === undefined ? null : through - filters.lastActivityDays * 86_400_000;
   return customers.filter(customer => {
+    if (filters.segmentTag && customer.segmentTag !== filters.segmentTag) return false;
     if (cutoff !== null) {
       const value = customer.lastActivityAt;
       const activity = value instanceof Date ? value.getTime() : typeof value === 'string'

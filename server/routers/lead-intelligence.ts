@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
-import { protectedProcedure, router } from '../_core/trpc';
-import { getMerchantByUserId, getPool } from '../db';
+import {hasPermission} from '../_core/permissions';
+import { permissionProcedure, router } from '../_core/trpc';
+import { getPool } from '../db';
 import { reserveApiRateLimit } from '../api/distributed-rate-limit';
 import {
   generateMerchantCampaignProposals,
@@ -36,32 +37,6 @@ const updateProposalStatusInput = z
   })
   .strict();
 
-async function resolveAuthorizedMerchantId(userId: number): Promise<number> {
-  const merchant = await getMerchantByUserId(userId);
-  if (merchant) {
-    return Number(merchant.id);
-  }
-  const pool = await getPool();
-  if (pool) {
-    try {
-      const [rows] = await pool.execute(
-        `SELECT merchant_id AS merchantId
-           FROM merchant_members
-          WHERE user_id = ? AND status = 'active' AND role IN ('owner','admin','manager','supervisor','sales')
-          LIMIT 1`,
-        [userId],
-      );
-      const memberMerchantId = Number((Array.isArray(rows) ? (rows as any[])[0]?.merchantId : 0) || 0);
-      if (Number.isSafeInteger(memberMerchantId) && memberMerchantId > 0) {
-        return memberMerchantId;
-      }
-    } catch {
-      // Fall through to FORBIDDEN when membership table unavailable
-    }
-  }
-  throw new TRPCError({ code: 'FORBIDDEN', message: 'Merchant access required' });
-}
-
 function safeJsonArray(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((v) => String(v));
   if (typeof value === 'string' && value.trim()) {
@@ -82,12 +57,14 @@ function maskPhone(phone: string): string {
 }
 
 export const leadIntelligenceRouter = router({
-  overview: protectedProcedure
+  overview: permissionProcedure('analytics.read')
     .input(overviewInputSchema)
     .query(async ({ ctx, input }) => {
-      const merchantId = await resolveAuthorizedMerchantId(ctx.user.id);
+      const merchantId = ctx.merchantId;
       const pool = await getPool();
+      const canManage=hasPermission(ctx.merchantRole,'campaigns.manage');
       const empty = {
+        canManage,
         merchantId,
         totalScored: 0,
         gradeCounts: { A: 0, B: 0, C: 0, D: 0 },
@@ -112,7 +89,7 @@ export const leadIntelligenceRouter = router({
            SUM(CASE WHEN segment_tag = 'opted_out' THEN 1 ELSE 0 END) AS optedOutCount,
            ROUND(AVG(CASE WHEN avg_response_delay_sec IS NOT NULL AND segment_tag <> 'opted_out' THEN avg_response_delay_sec ELSE NULL END)) AS avgDelay
          FROM customer_profiles
-        WHERE merchant_id = ?`,
+        WHERE merchant_id = ? AND last_scored_at IS NOT NULL`,
         [merchantId],
       );
       const agg = (Array.isArray(aggRows) ? (aggRows as any[])[0] : null) || {};
@@ -120,7 +97,7 @@ export const leadIntelligenceRouter = router({
       const [segRows] = await pool.execute(
         `SELECT segment_tag AS segmentTag, COUNT(*) AS cnt
            FROM customer_profiles
-          WHERE merchant_id = ?
+          WHERE merchant_id = ? AND last_scored_at IS NOT NULL
           GROUP BY segment_tag
           ORDER BY cnt DESC`,
         [merchantId],
@@ -129,13 +106,13 @@ export const leadIntelligenceRouter = router({
       const [powRows] = await pool.execute(
         `SELECT purchasing_power AS purchasingPower, COUNT(*) AS cnt
            FROM customer_profiles
-          WHERE merchant_id = ?
+          WHERE merchant_id = ? AND last_scored_at IS NOT NULL
           GROUP BY purchasing_power
           ORDER BY cnt DESC`,
         [merchantId],
       );
 
-      const whereParts: string[] = ['merchant_id = ?'];
+      const whereParts: string[] = ['merchant_id = ?', 'last_scored_at IS NOT NULL'];
       const params: any[] = [merchantId];
       if (input?.segmentTag) {
         whereParts.push('segment_tag = ?');
@@ -180,13 +157,14 @@ export const leadIntelligenceRouter = router({
                 occasion_code AS occasionCode, status,
                 created_at AS createdAt, updated_at AS updatedAt
            FROM merchant_campaign_proposals
-          WHERE merchant_id = ?
+          WHERE merchant_id = ? AND (status <> 'proposed' OR target_customer_count > 0)
           ORDER BY FIELD(status, 'proposed', 'approved', 'launched', 'dismissed'), target_customer_count DESC, id DESC
           LIMIT 50`,
         [merchantId],
       );
 
       return {
+        canManage,
         merchantId,
         totalScored: Number(agg.totalScored || 0),
         gradeCounts: {
@@ -247,8 +225,8 @@ export const leadIntelligenceRouter = router({
       };
     }),
 
-  recalculate: protectedProcedure.mutation(async ({ ctx }) => {
-    const merchantId = await resolveAuthorizedMerchantId(ctx.user.id);
+  recalculate: permissionProcedure('campaigns.manage').mutation(async ({ ctx }) => {
+    const merchantId = ctx.merchantId;
     const decision = await reserveApiRateLimit({
       namespace: 'lead_intelligence_recalc',
       identity: String(merchantId),
@@ -270,8 +248,8 @@ export const leadIntelligenceRouter = router({
     };
   }),
 
-  proposals: protectedProcedure.query(async ({ ctx }) => {
-    const merchantId = await resolveAuthorizedMerchantId(ctx.user.id);
+  proposals: permissionProcedure('analytics.read').query(async ({ ctx }) => {
+    const merchantId = ctx.merchantId;
     const pool = await getPool();
     if (!pool) return [];
     const [rows] = await pool.execute(
@@ -285,7 +263,7 @@ export const leadIntelligenceRouter = router({
               occasion_code AS occasionCode, status,
               created_at AS createdAt, updated_at AS updatedAt
          FROM merchant_campaign_proposals
-        WHERE merchant_id = ?
+        WHERE merchant_id = ? AND (status <> 'proposed' OR target_customer_count > 0)
         ORDER BY FIELD(status, 'proposed', 'approved', 'launched', 'dismissed'), target_customer_count DESC, id DESC
         LIMIT 50`,
       [merchantId],
@@ -293,10 +271,10 @@ export const leadIntelligenceRouter = router({
     return Array.isArray(rows) ? rows : [];
   }),
 
-  updateProposalStatus: protectedProcedure
+  updateProposalStatus: permissionProcedure('campaigns.manage')
     .input(updateProposalStatusInput)
     .mutation(async ({ ctx, input }) => {
-      const merchantId = await resolveAuthorizedMerchantId(ctx.user.id);
+      const merchantId = ctx.merchantId;
       const pool = await getPool();
       if (!pool) {
         throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Database unavailable' });
@@ -304,8 +282,8 @@ export const leadIntelligenceRouter = router({
       const [result] = await pool.execute(
         `UPDATE merchant_campaign_proposals
             SET status = ?
-          WHERE id = ? AND merchant_id = ?`,
-        [input.status, input.proposalId, merchantId],
+          WHERE id = ? AND merchant_id = ? AND (? = 'dismissed' OR target_customer_count > 0)`,
+        [input.status, input.proposalId, merchantId, input.status],
       );
       if (Number((result as any)?.affectedRows || 0) === 0) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Campaign proposal not found' });

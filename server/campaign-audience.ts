@@ -31,6 +31,14 @@ async function readCampaignAudienceProjection(merchantId: number, targetAudience
   if (filters.purchaseCountMin !== undefined || filters.purchaseCountMax !== undefined) conditions.push('purchaseCount >= 0');
   if (filters.purchaseCountMin !== undefined) { conditions.push('purchaseCount >= ?'); params.push(filters.purchaseCountMin); }
   if (filters.purchaseCountMax !== undefined) { conditions.push('purchaseCount <= ?'); params.push(filters.purchaseCountMax); }
+  // Choose the latest scored profile across the stored phone aliases in this tenant.
+  const segmentFilter = filters.segmentTag ? `WHERE (
+    SELECT p.segment_tag FROM customer_profiles p WHERE p.merchant_id=? AND p.last_scored_at IS NOT NULL
+      AND p.customer_phone IN (normalized.phone,CONCAT('+',normalized.phone),CONCAT('00',normalized.phone),
+        IF(normalized.phone REGEXP '^9665[0-9]{8}$',CONCAT('0',SUBSTRING(normalized.phone,4)),NULL),
+        IF(normalized.phone REGEXP '^9665[0-9]{8}$',SUBSTRING(normalized.phone,4),NULL))
+    ORDER BY p.last_scored_at DESC,p.id DESC LIMIT 1) = ?` : '';
+  if (filters.segmentTag) params.push(merchantId,filters.segmentTag);
   const cte = `WITH matched AS (
     SELECT id, REGEXP_REPLACE(customerPhone, '[^0-9]', '') AS digits
       FROM conversations WHERE ${conditions.join(' AND ')}
@@ -40,7 +48,7 @@ async function readCampaignAudienceProjection(merchantId: number, targetAudience
     SELECT id, CASE WHEN digits REGEXP '^05[0-9]{8}$' THEN CONCAT('966', SUBSTRING(digits, 2))
       WHEN digits REGEXP '^5[0-9]{8}$' THEN CONCAT('966', digits) ELSE digits END AS phone FROM international
   ), identities AS (
-    SELECT id, CASE WHEN phone REGEXP '^[1-9][0-9]{7,14}$' THEN phone ELSE NULL END AS phone FROM normalized
+    SELECT id, CASE WHEN phone REGEXP '^[1-9][0-9]{7,14}$' THEN phone ELSE NULL END AS phone FROM normalized ${segmentFilter}
   )`;
   const pool = await getPool();
   if (!pool) throw new Error('Database not available');

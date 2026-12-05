@@ -19,7 +19,7 @@ export const campaignReportRow=z.discriminatedUnion('kind',[
 ]);
 const reportBase=z.object({
   actorId:id,merchantId:id,canManage:z.boolean(),selection:campaignReportInput,checkedAt:z.string().datetime(),timezone:z.string().nullable(),
-  campaign:z.object({id,name:z.string().max(255),message:z.string().max(65535),imageUrl:z.string().max(2048).nullable(),status:z.enum(campaignStatuses),createdAt:z.string().datetime(),scheduledAt:z.string().datetime().nullable(),recipients:count,accepted:count,basis:z.literal('stored_campaign_counters')}).strict(),
+  campaign:z.object({marketMeasurement:z.literal(true).optional(),id,name:z.string().max(255),message:z.string().max(65535),imageUrl:z.string().max(2048).nullable(),status:z.enum(campaignStatuses),createdAt:z.string().datetime(),scheduledAt:z.string().datetime().nullable(),recipients:count,accepted:count,basis:z.literal('stored_campaign_counters')}).strict(),
   summary:z.object({
     results:z.object({total:count,success:count,failed:count,pending:count,successRate:z.number().min(0).max(100),excludedLinks:count}).strict(),
     recipients:z.object({total:count,pending:count,processing:count,sent:count,failed:count,suppressed:count,manualReview:count}).strict(),

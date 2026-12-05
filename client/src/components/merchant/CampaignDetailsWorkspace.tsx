@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {Link,useLocation,useSearch} from 'wouter';
 import {useTranslation} from 'react-i18next';
+import { SEGMENT_LABELS } from '@/locales/lead-segments';
 import {RefreshCw,Send,FileText,Pencil} from 'lucide-react';
 import {trpc} from '@/lib/trpc';
 import {campaignDetailsSchema} from '@shared/campaign-details';
@@ -47,7 +48,7 @@ export function CampaignDetailsWorkspace({actorId,merchantId,campaignId}:{actorI
   if(query.error)return <WorkspaceState kind={workspaceFailureKind(query.error)} onRetry={()=>{void query.refetch();}}/>;
   if(!data||!campaign)return <WorkspaceState kind={query.isLoading||query.isFetching?'loading':'error'} onRetry={()=>{void query.refetch();}}/>;
   const filters=data.audience.status==='valid'?data.audience.filters:null;
-  const audience=<>{filters?Object.keys(filters).length===0?<p>{label('allAudience')}</p>:<ul className="cd-audience-rules">{filters.lastActivityDays!==undefined&&<li>{label('lastActivity',{days:number(filters.lastActivityDays)})}</li>}{filters.purchaseCountMin!==undefined&&<li>{label('purchaseMin',{count:number(filters.purchaseCountMin)})}</li>}{filters.purchaseCountMax!==undefined&&<li>{label('purchaseMax',{count:number(filters.purchaseCountMax)})}</li>}</ul>:<p role="alert" className="cw-error">{label('audienceInvalid')}</p>}</>;
+  const audience=<>{filters?Object.keys(filters).length===0?<p>{label('allAudience')}</p>:<ul className="cd-audience-rules">{filters.segmentTag && <li>{SEGMENT_LABELS[filters.segmentTag][locale==='ar-SA'?'ar':'en']}</li>}{filters.lastActivityDays!==undefined&&<li>{label('lastActivity',{days:number(filters.lastActivityDays)})}</li>}{filters.purchaseCountMin!==undefined&&<li>{label('purchaseMin',{count:number(filters.purchaseCountMin)})}</li>}{filters.purchaseCountMax!==undefined&&<li>{label('purchaseMax',{count:number(filters.purchaseCountMax)})}</li>}</ul>:<p role="alert" className="cw-error">{label('audienceInvalid')}</p>}</>;
   return <div className="campaign-workspace campaign-details-workspace" dir={i18n.language.startsWith('ar')?'rtl':'ltr'}>
     <Link className="cd-back" href="/merchant/campaigns">{label('allCampaigns')}</Link>
     <header className="cw-header"><div><p className="cw-eyebrow">{label('title')}</p><h1>{campaign.name}</h1><p>{label('description')}</p><p className="cw-muted">{label('checkedAt',{date:date(data.checkedAt)})}</p></div><div className="cw-header-actions">

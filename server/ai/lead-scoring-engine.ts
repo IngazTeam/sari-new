@@ -1,3 +1,4 @@
+import type { PoolConnection } from 'mysql2/promise';
 import { getPool } from '../db';
 import { logError } from '../_core/logger';
 import { normalizeCampaignPhone } from '../automation/campaign-guard';
@@ -767,12 +768,27 @@ export async function generateMerchantCampaignProposals(
 ) {
   const pool = await getPool();
   if (!pool) return [];
+  const connection=await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [owners]=await connection.execute<any[]>('SELECT id FROM merchants WHERE id=? FOR UPDATE',[merchantId]);
+    const proposals=owners.length===1 ? await refreshCampaignProposals(connection,merchantId,now) : [];
+    await connection.commit();
+    return proposals;
+  } catch(error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
 
+async function refreshCampaignProposals(pool:PoolConnection,merchantId:number,now:Date) {
   // Exclude opted_out strictly!
   const [segmentRows] = await pool.execute(
     `SELECT segment_tag AS segmentTag, COUNT(*) AS cnt
        FROM customer_profiles
-      WHERE merchant_id = ? AND segment_tag <> 'opted_out'
+      WHERE merchant_id = ? AND last_scored_at IS NOT NULL AND segment_tag <> 'opted_out'
         AND EXISTS (SELECT 1 FROM campaign_consent_state s WHERE s.merchant_id=customer_profiles.merchant_id
           AND s.customer_phone=TRIM(LEADING '+' FROM customer_profiles.customer_phone) AND s.status='granted')
         AND NOT EXISTS (SELECT 1 FROM campaign_consent_state s WHERE s.merchant_id=customer_profiles.merchant_id
@@ -791,16 +807,6 @@ export async function generateMerchantCampaignProposals(
     totalEligible += cnt;
   }
 
-  if (totalEligible === 0) {
-    await pool.execute(
-      `UPDATE merchant_campaign_proposals
-          SET status = 'dismissed'
-        WHERE merchant_id = ? AND status = 'proposed'`,
-      [merchantId],
-    ).catch(() => undefined);
-    return [];
-  }
-
   const proposalsToUpsert: Array<SegmentProposalSpec & { targetCount: number; targetPct: number; occasionCode: string | null }> = [];
 
   for (const spec of SEGMENT_SPECS) {
@@ -817,13 +823,9 @@ export async function generateMerchantCampaignProposals(
   const [markets]=await pool.execute<any[]>("SELECT JSON_UNQUOTE(JSON_EXTRACT(sector_detail,'$.market.country')) country FROM ai_sales_sector_settings WHERE merchant_id=?",[merchantId]);
   const occasions = /^(?:السعودية|المملكة العربية السعودية|saudi arabia|ksa|sa)$/i.test(markets[0]?.country || '') ? detectUpcomingOccasions(now) : [];
   for (const occ of occasions) {
-    const count = occ.preferredSegments.reduce(
-      (sum, seg) => sum + (segmentCounts.get(seg) || 0),
-      0,
-    );
-    if (!count) continue;
-    const effectiveCount = count;
-    const primarySeg = occ.preferredSegments.find((s) => (segmentCounts.get(s) || 0) > 0) || 'hot_ready_to_buy';
+    const primarySeg = occ.preferredSegments.find(segment => (segmentCounts.get(segment) || 0) > 0);
+    if (!primarySeg) continue;
+    const effectiveCount = segmentCounts.get(primarySeg)!;
     proposalsToUpsert.push({
       proposalKey: `occasion_${occ.code}`,
       proposalType: 'occasion_campaign',
@@ -839,6 +841,11 @@ export async function generateMerchantCampaignProposals(
     });
   }
 
+  const keys = proposalsToUpsert.map(p => p.proposalKey);
+  await pool.execute(
+    `UPDATE merchant_campaign_proposals SET target_customer_count=0,target_percentage=0
+       WHERE merchant_id=? AND status IN ('proposed','approved') AND target_customer_count>0
+       ${keys.length ? 'AND proposal_key NOT IN (' + keys.map(()=>'?').join(',') + ')' : ''}`,[merchantId,...keys]);
   for (const p of proposalsToUpsert) {
     await pool.execute(
       `INSERT INTO merchant_campaign_proposals (
@@ -854,8 +861,8 @@ export async function generateMerchantCampaignProposals(
          rationale_ar = IF(status = 'proposed', VALUES(rationale_ar), rationale_ar),
          suggested_offer_ar = IF(status = 'proposed', VALUES(suggested_offer_ar), suggested_offer_ar),
          suggested_message_ar = IF(status = 'proposed', VALUES(suggested_message_ar), suggested_message_ar),
-         target_customer_count = IF(status = 'proposed', VALUES(target_customer_count), target_customer_count),
-         target_percentage = IF(status = 'proposed', VALUES(target_percentage), target_percentage),
+         target_customer_count = IF(status IN ('proposed','approved'), VALUES(target_customer_count), target_customer_count),
+         target_percentage = IF(status IN ('proposed','approved'), VALUES(target_percentage), target_percentage),
          estimated_conversion_pct = IF(status = 'proposed', VALUES(estimated_conversion_pct), estimated_conversion_pct),
          occasion_code = IF(status = 'proposed', VALUES(occasion_code), occasion_code)`,
       [
@@ -878,7 +885,7 @@ export async function generateMerchantCampaignProposals(
 
   const [savedRows] = await pool.execute(
     `SELECT * FROM merchant_campaign_proposals
-      WHERE merchant_id = ?
+      WHERE merchant_id = ? AND (status <> 'proposed' OR target_customer_count > 0)
       ORDER BY FIELD(status,'proposed','approved','launched','dismissed'), target_customer_count DESC, id DESC`,
     [merchantId],
   );
@@ -961,7 +968,7 @@ export function formatLeadIntelligencePromptSnippet(profile: {
       ? 'العميل جاهز للقرار؛ سهّل خطوة التأكيد بوضوح.'
       : 'وجّه الحوار بسلاسة نحو الأنسب لاحتياجه.';
 
-  return `\n## توجيه الذكاء البيعي للعميل\nالتصنيف: ${grade || 'B'} (${power || 'mid'})${speedLabel ? ` — ${speedLabel}` : ''}${interestText}\nالتوجيه: ${powerDirective}. ${actionText}\n`;
+  return `\n## توجيه الذكاء البيعي للعميل\nالتصنيف: ${grade || 'غير متوفر'}${power ? ` (${power})` : ''}${speedLabel ? ` — ${speedLabel}` : ''}${interestText}\nالتوجيه: ${powerDirective}. ${actionText}\n`;
 }
 
 export async function runDailyLeadIntelligenceJob(): Promise<{ merchantsProcessed: number }> {
@@ -976,22 +983,24 @@ export async function runDailyLeadIntelligenceJob(): Promise<{ merchantsProcesse
     lockHeld = Number((lockRows as any[])?.[0]?.acquired || 0) === 1;
     if (!lockHeld) return { merchantsProcessed: 0 };
 
-    const [merchantRows] = await pool.execute(
-      `SELECT DISTINCT merchant_id AS merchantId FROM customer_profiles ORDER BY merchant_id ASC LIMIT 1000`,
-    );
-    const list = Array.isArray(merchantRows) ? (merchantRows as any[]) : [];
     let processed = 0;
-
-    for (const row of list) {
-      const merchantId = Number(row.merchantId);
-      if (!Number.isSafeInteger(merchantId) || merchantId <= 0) continue;
-      try {
-        await refreshMerchantLeadScores(merchantId);
-        await generateMerchantCampaignProposals(merchantId);
-        processed += 1;
-      } catch (err) {
-        logError('[LeadIntelligence] Failed daily refresh for merchant', { merchantId, err });
+    let afterId = 0;
+    for (;;) {
+      const [merchants] = await pool.execute<any[]>(
+        'SELECT DISTINCT merchant_id AS merchantId FROM customer_profiles WHERE merchant_id > ? ORDER BY merchant_id LIMIT 1000', [afterId]);
+      for (const row of merchants) {
+        const merchantId = Number(row.merchantId);
+        if (!Number.isSafeInteger(merchantId) || merchantId <= afterId) throw Error('Invalid merchant cursor');
+        afterId = merchantId;
+        try {
+          await refreshMerchantLeadScores(merchantId);
+          await generateMerchantCampaignProposals(merchantId);
+          processed += 1;
+        } catch (err) {
+          logError('[LeadIntelligence] Failed daily refresh for merchant', { merchantId, err });
+        }
       }
+      if (merchants.length < 1000) break;
     }
     return { merchantsProcessed: processed };
   } finally {

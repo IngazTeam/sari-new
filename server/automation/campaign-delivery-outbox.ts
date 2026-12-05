@@ -200,7 +200,7 @@ export async function enqueueCampaignDeliveries(input: {
     if(merchants.length!==1||merchants[0].status!=='active')throw new CampaignDispatchConflictError();
     const merchant=merchants[0];
     const [campaignRows] = await connection.execute<(RowDataPacket & CampaignDefinition)[]>(
-      `SELECT id, merchantId, name, message, imageUrl, targetAudience, scheduledAt, status, scheduled_message_occurrence_id FROM campaigns
+      `SELECT id, merchantId, name, message, imageUrl, targetAudience, scheduledAt, status, scheduled_message_occurrence_id, market_measurement FROM campaigns
         WHERE id = ? AND merchantId = ? LIMIT 1 FOR UPDATE`,
       [input.campaignId, input.merchantId],
     );
@@ -215,7 +215,10 @@ export async function enqueueCampaignDeliveries(input: {
     const delayMinutes = Number.isSafeInteger(input.delayMinutes) && Number(input.delayMinutes) > 0
       ? Math.min(Number(input.delayMinutes), 10080)
       : 0;
-    for (const recipient of recipients) {
+    const deliveryAudience = campaign.market_measurement===1
+      ? await (await import('../ai/market-trial')).allocateMarketTrial(connection,input.merchantId,input.campaignId,input.expectedDefinition,recipients)
+      : recipients;
+    for (const recipient of deliveryAudience) {
       if (delayMinutes > 0) {
         await connection.execute(
           `INSERT INTO campaign_delivery_outbox
@@ -236,7 +239,7 @@ export async function enqueueCampaignDeliveries(input: {
       `UPDATE campaigns
           SET status = 'sending', totalRecipients = ?, sentCount = 0, updatedAt = NOW()
         WHERE id = ? AND merchantId = ? AND status IN ('draft', 'scheduled')`,
-      [recipients.length, input.campaignId, input.merchantId],
+      [deliveryAudience.length, input.campaignId, input.merchantId],
     );
     if (Number((claimed as { affectedRows?: number }).affectedRows || 0) !== 1) {
       throw new CampaignDispatchConflictError();
@@ -250,7 +253,7 @@ export async function enqueueCampaignDeliveries(input: {
     if(authority&&!validOccasionAuthorityWindow(authority.contract,new Date()))throw new OccasionAuthorizationDenied();
     if(weeklyAuthority&&!validScheduledDeliveryWindow(weeklyAuthority,new Date()))throw new ScheduledMessageAuthorityDenied();
     committing=true;await connection.commit();
-    return { queued: recipients.length };
+    return { queued: deliveryAudience.length };
   } catch (error) {
     if(committing)reusable=false;else try{await connection.rollback();}catch{reusable=false;}
     if(committing)throw new CampaignAdmissionStateUnknownError();

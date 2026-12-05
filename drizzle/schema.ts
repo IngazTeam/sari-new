@@ -206,6 +206,7 @@ export const campaignLogs = mysqlTable("campaignLogs", {
 ]);
 
 export const campaigns = mysqlTable("campaigns", {
+  marketMeasurement:tinyint('market_measurement').notNull().default(0),
 	id: int().autoincrement().primaryKey(),
 	merchantId: int().notNull().references(() => merchants.id, { onDelete: "cascade" }),
 	name: varchar({ length: 255 }).notNull(),
@@ -3799,6 +3800,24 @@ export const salesOpportunityReviews = mysqlTable('sales_opportunity_reviews', {
   updatedAt:datetime('updated_at',{mode:'string',fsp:3}).notNull().default(sql`CURRENT_TIMESTAMP(3)`),
 },t=>[primaryKey({columns:[t.merchantId,t.profileId,t.sourceMessageId]})]);
 
+export const salesMarketTrials = mysqlTable('sales_market_trials',{
+  campaignId:int('campaign_id').primaryKey().references(()=>campaigns.id,{onDelete:'cascade'}),
+  merchantId:int('merchant_id').notNull().references(()=>merchants.id,{onDelete:'cascade'}),
+  definitionDigest:char('definition_digest',{length:64}).notNull(),
+  startedAt:datetime('started_at',{mode:'string',fsp:3}).notNull(),purchaseUntil:datetime('purchase_until',{mode:'string',fsp:3}).notNull(),
+  refundUntil:datetime('refund_until',{mode:'string',fsp:3}).notNull(),
+});
+export const salesMarketTrialMembers = mysqlTable('sales_market_trial_members',{
+  campaignId:int('campaign_id').notNull().references(()=>salesMarketTrials.campaignId,{onDelete:'cascade'}),
+  customerKey:char('customer_key',{length:64}).notNull(),arm:mysqlEnum('trial_arm',['offer','control']).notNull(),
+  leadScore:tinyint('lead_score',{unsigned:true}),leadGrade:mysqlEnum('lead_grade',['A','B','C','D']),
+},t=>[primaryKey({columns:[t.campaignId,t.customerKey]})]);
+export const salesMarketTrialCosts = mysqlTable('sales_market_trial_costs',{
+  campaignId:int('campaign_id').notNull().references(()=>salesMarketTrials.campaignId,{onDelete:'cascade'}),
+  arm:mysqlEnum('trial_arm',['offer','control']).notNull(),currency:char({length:3}).notNull(),
+  costsMinor:bigint('costs_minor',{mode:'number',unsigned:true}).notNull(),evidence:varchar({length:255}).notNull(),
+  actorId:int('actor_id').references(()=>users.id,{onDelete:'set null'}),
+},t=>[primaryKey({columns:[t.campaignId,t.arm,t.currency]})]);
 export const salesMarketBriefs = mysqlTable('sales_market_briefs', {
   campaignId:int('campaign_id').unique('uq_market_brief_campaign'), campaignRequest:char('campaign_request',{length:64}),
   id:int().autoincrement().primaryKey(), merchantId:int('merchant_id').notNull().references(()=>merchants.id,{onDelete:'cascade'}),
@@ -5092,6 +5111,7 @@ export const aiSalesPaymentFacts = mysqlTable('ai_sales_payment_facts', {
 }, table => [uniqueIndex('uq_sales_payment_event').on(table.merchantId,table.paymentId,table.eventType),
   uniqueIndex('uq_sales_target_event').on(table.merchantId,table.targetKind,table.targetId,table.eventType),
   index('idx_sales_payment_pending').on(table.attributionState,table.nextAt,table.id),
+  index('idx_market_customer_facts').on(table.merchantId,table.customerKey,table.createdAt),
   check('ck_sales_payment_attribution', sql`${table.attempts} BETWEEN 0 AND 8 AND (
     (${table.attributionState}='pending' AND ${table.nextAt} IS NOT NULL AND ${table.attribution} IS NULL AND ${table.attributionDigest} IS NULL)
     OR (${table.attributionState}='attributed' AND ${table.nextAt} IS NULL AND ${table.attribution} IS NOT NULL AND ${table.attributionDigest} IS NOT NULL)

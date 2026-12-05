@@ -1,3 +1,4 @@
+import { SEGMENT_LABELS } from '@/locales/lead-segments';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -33,16 +34,7 @@ function formatPreferredHour(hour: number | null | undefined, isEn: boolean): st
   return `${h12}:00 ${period}`;
 }
 
-const SEGMENT_LABELS: Record<string, { ar: string; en: string }> = {
-  hot_ready_to_buy: { ar: 'جاهز للشراء', en: 'Hot Ready to Buy' },
-  vip_repeat: { ar: 'VIP متكرر', en: 'VIP Repeat' },
-  high_intent_delayed: { ar: 'مهتم ومتأني', en: 'High Intent (Delayed)' },
-  price_sensitive: { ar: 'حساس للسعر', en: 'Price Sensitive' },
-  post_purchase_upsell: { ar: 'ترقية ما بعد الشراء', en: 'Post-Purchase Upsell' },
-  dormant_winback: { ar: 'إعادة تنشيط', en: 'Dormant Win-Back' },
-  new_lead: { ar: 'عميل جديد', en: 'New Lead' },
-  opted_out: { ar: 'لا يريد رسائل ترويجية', en: 'Opted Out (Protected)' },
-};
+
 
 const ACTION_LABELS: Record<string, { ar: string; en: string }> = {
   do_not_disturb: { ar: 'عدم الإزعاج (احترام الرغبة)', en: 'Do Not Disturb' },
@@ -190,7 +182,7 @@ export function LeadIntelligencePanel() {
               : 'تصنيف حرارة العملاء، زمن تأخير الرد، القدرة الشرائية، واقتراحات عروض ذكية دون إزعاج العملاء'}
           </p>
         </div>
-        <Button onClick={handleRecalculate} disabled={recalcMutation.isPending} className="gap-2">
+        {data?.canManage && <Button onClick={handleRecalculate} disabled={recalcMutation.isPending} className="gap-2">
           <RefreshCw className={`h-4 w-4 ${recalcMutation.isPending ? 'animate-spin' : ''}`} />
           {recalcMutation.isPending
             ? isEn
@@ -199,7 +191,7 @@ export function LeadIntelligencePanel() {
             : isEn
               ? 'Refresh Lead Scores & Proposals'
               : 'تحديث التقييم واقتراحات الحملات'}
-        </Button>
+        </Button>}
       </div>
 
       {/* KPI Summary Cards */}
@@ -327,8 +319,8 @@ export function LeadIntelligencePanel() {
                       <div className="text-muted-foreground">{p.suggestedMessageAr}</div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      {p.status !== 'approved' && (
+                    {data.canManage && <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {p.status !== 'approved' && p.targetCustomerCount > 0 && (
                         <Button
                           size="sm"
                           onClick={() => handleProposalStatus(p.id, 'approved')}
@@ -351,13 +343,13 @@ export function LeadIntelligencePanel() {
                           {isEn ? 'Dismiss' : 'تجاهل'}
                         </Button>
                       )}
-                      <Button size="sm" variant="secondary" asChild className="gap-1 ms-auto">
+                      {p.status === 'approved' && p.targetCustomerCount > 0 && <Button size="sm" variant="secondary" asChild className="gap-1 ms-auto">
                         <a href={campaignUrl}>
                           <Send className="h-3.5 w-3.5" />
                           {isEn ? 'Launch Campaign' : 'إنشاء الحملة'}
                         </a>
-                      </Button>
-                    </div>
+                      </Button>}
+                    </div>}
                   </div>
                 );
               })}

@@ -32,7 +32,7 @@ describe.skipIf(!process.env.DATABASE_URL)('campaign transport fencing with real
     expect(await sendMerchantWhatsApp(input)).toMatchObject({accepted:true,duplicate:true});expect(mocks.send).toHaveBeenCalledOnce();
     const saved=await receipt();expect(saved.status).toBe('sent');const payload=typeof saved.request_json==='string'?JSON.parse(saved.request_json):saved.request_json;expect(payload.campaignGuard).toEqual(input.campaignGuard);
   });
-  it.each(['expired','future','revoked','token','foreign-tenant','foreign-campaign','destination','content','image','no-quota','legacy-quota','new-period','new-subscription','expired-subscription','inactive-merchant','inactive-campaign','withdrawn','withdrawn-alias','quiet'])('blocks %s before provider I/O',async mode=>{
+  it.each(['expired','future','revoked','token','foreign-tenant','foreign-campaign','destination','content','image','no-quota','legacy-quota','new-period','new-subscription','expired-subscription','inactive-merchant','inactive-campaign','withdrawn','withdrawn-alias','segment-changed','quiet'])('blocks %s before provider I/O',async mode=>{
     if(mode==='expired')await q('UPDATE campaign_delivery_outbox SET claimed_at=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 6 MINUTE) WHERE id=?',[lease.id]);
     if(mode==='future')await q('UPDATE campaign_delivery_outbox SET claimed_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 6 MINUTE) WHERE id=?',[lease.id]);
     if(mode==='revoked')await q("UPDATE campaign_delivery_outbox SET status='manual_review',processing_token=NULL,claimed_at=NULL WHERE id=?",[lease.id]);
@@ -50,6 +50,10 @@ describe.skipIf(!process.env.DATABASE_URL)('campaign transport fencing with real
     if(mode==='inactive-campaign')await q("UPDATE campaigns SET status='completed' WHERE id=?",[lease.campaign_id]);
     if(mode==='withdrawn')await q("UPDATE campaign_consent_state SET status='withdrawn' WHERE merchant_id=?",[owner.merchantId]);
     if(mode==='withdrawn-alias')await q("INSERT INTO campaign_consent_state (merchant_id,customer_phone,status,consent_version,source,evidence_digest,last_decided_at) VALUES (?,'+966500000001','withdrawn','fixture','whatsapp_text',REPEAT('b',64),UTC_TIMESTAMP(3))",[owner.merchantId]);
+    if(mode==='segment-changed'){
+      await q('UPDATE campaigns SET targetAudience=? WHERE id=?',[JSON.stringify({segmentTag:'hot_ready_to_buy'}),lease.campaign_id]);
+      await q("INSERT INTO customer_profiles(merchant_id,customer_phone,segment_tag,last_scored_at) VALUES (?,?,'price_sensitive',UTC_TIMESTAMP(3))",[owner.merchantId,input.to]);
+    }
     if(mode==='quiet')mocks.quiet.mockReturnValue(true);
     expect((await sendMerchantWhatsApp(input)).accepted).toBe(false);expect(mocks.send).not.toHaveBeenCalled();
   });

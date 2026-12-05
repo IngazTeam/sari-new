@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { useTranslation } from 'react-i18next';
+import { SEGMENT_LABELS } from '@/locales/lead-segments';
 import { Eye, RefreshCw } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import { campaignEditorSchema, campaignAudiencePreviewSchema, type CampaignEditorSnapshot } from '@shared/campaign-editor';
@@ -20,6 +21,7 @@ import '@/styles/campaign-details-workspace.css';
 import '@/styles/campaign-editor-workspace.css';
 
 export function CampaignEditorWorkspace({ actorId, merchantId, campaignId }: { actorId: number; merchantId: number; campaignId?: number }) {
+  const searchKey=useSearch();
   const query = trpc.campaigns.editorWorkspace.useQuery(campaignId ? { id: campaignId } : {}, { retry: false, staleTime: 0, refetchOnMount: 'always' });
   const parsed = campaignEditorSchema.safeParse(query.data);
   const data = !query.error && parsed.success && parsed.data.actorId === actorId && parsed.data.merchantId === merchantId
@@ -31,7 +33,7 @@ export function CampaignEditorWorkspace({ actorId, merchantId, campaignId }: { a
     if (query.error) return <WorkspaceState kind={workspaceFailureKind(query.error)} onRetry={refresh} />;
     return <WorkspaceState kind={query.isLoading || query.isFetching || data ? 'loading' : 'error'} onRetry={refresh} />;
   }
-  return <CampaignEditorForm key={revision} seed={seed} current={data} sourcePending={query.isFetching} refresh={refresh} reload={() => { if (data && !query.isFetching) { setSeed(data); setRevision(value => value + 1); } }} />;
+  return <CampaignEditorForm key={`${revision}:${searchKey}`} seed={seed} current={data} sourcePending={query.isFetching} refresh={refresh} reload={() => { if (data && !query.isFetching) { setSeed(data); setRevision(value => value + 1); } }} />;
 }
 
 function CampaignEditorForm({ seed, current, sourcePending, refresh, reload }: {
@@ -41,12 +43,14 @@ function CampaignEditorForm({ seed, current, sourcePending, refresh, reload }: {
   const campaign = seed.campaign, id = campaign?.id, rtl = i18n.language.startsWith('ar'), locale = rtl ? 'ar-SA' : 'en-US';
   const number = (value: number) => value.toLocaleString(locale);
   const prefillParams = !campaign ? new URLSearchParams(search) : null;
+  const [measureOffer,setMeasureOffer]=useState(false);
   const briefParam = prefillParams?.get('marketBrief');
   const marketBriefId = briefParam && /^[1-9]\d{0,9}$/.test(briefParam) ? Number(briefParam) : undefined;
   const prefillName = prefillParams?.get('title')?.trim().slice(0, 255) || '';
   const prefillMessage = prefillParams?.get('message')?.trim().slice(0, 3800) || '';
   const [form, setForm] = useState({ name: campaign?.name ?? prefillName, message: campaign?.message ?? prefillMessage, imageUrl: campaign?.imageUrl ?? '', scheduledAt: campaignScheduleField(campaign?.scheduledAt ?? null, seed.timezone) ?? '' });
-  const [audienceFields, setAudienceFields] = useState(campaign?.audience.status === 'valid' ? campaignAudienceFields(campaign.audience.filters) : emptyCampaignAudience);
+  const [audienceFields, setAudienceFields] = useState(campaign?.audience.status === 'valid' ? campaignAudienceFields(campaign.audience.filters) : { ...emptyCampaignAudience, ...(prefillParams?.has('segment') ? {segmentTag:prefillParams.get('segment')!} : {}) });
+  const segmentName=audienceFields.segmentTag && SEGMENT_LABELS[audienceFields.segmentTag]?.[rtl ? 'ar' : 'en'];
   const [audienceInvalid, setAudienceInvalid] = useState(campaign?.audience.status === 'invalid'), [scheduled, setScheduled] = useState(!!campaign?.scheduledAt);
   const [attempted, setAttempted] = useState(false), [touched, setTouched] = useState<string[]>([]), [dialog, setDialog] = useState<'review' | 'reload' | null>(null);
   const [busy, setBusy] = useState(false), [failure, setFailure] = useState(''), [uncertain, setUncertain] = useState(false), [conflict, setConflict] = useState(false), [failedImage, setFailedImage] = useState<string | null>(null);
@@ -94,7 +98,7 @@ function CampaignEditorForm({ seed, current, sourcePending, refresh, reload }: {
     try {
       const result = id
         ? await updated.mutateAsync({ ...common, id, expectedDefinition: campaign!.definitionKey, imageUrl, scheduledAt: resolved.status === 'valid' ? new Date(resolved.iso) : null })
-        : await created.mutateAsync({ ...common, ...(marketBriefId ? {marketBriefId} : {}), imageUrl: imageUrl ?? undefined, scheduledAt: resolved.status === 'valid' ? new Date(resolved.iso) : undefined });
+        : await created.mutateAsync({ ...common, ...(marketBriefId ? {marketBriefId,measureOffer} : {}), imageUrl: imageUrl ?? undefined, scheduledAt: resolved.status === 'valid' ? new Date(resolved.iso) : undefined });
       if (!mounted.current || scope.current !== submitted) return;
       const savedId = id ?? (result as { id?: number } | undefined)?.id;
       if (!Number.isSafeInteger(savedId) || !savedId || savedId <= 0 || (id ? (result as { success?: boolean })?.success !== true : (result as { merchantId?: number })?.merchantId !== seed.merchantId)) throw Error('Unverified save result');
@@ -130,10 +134,11 @@ function CampaignEditorForm({ seed, current, sourcePending, refresh, reload }: {
         </fieldset></section>
         <section className="cd-panel" aria-labelledby="ce-audience-title"><h2 id="ce-audience-title">{label('audience')}</h2><p className="cw-muted">{label('audienceHint')}</p>
           {audienceInvalid && <div className="cw-error" role="alert"><p>{label('savedAudienceInvalid')}</p><Button type="button" variant="outline" disabled={busy} onClick={() => { setAudienceInvalid(false); setAudienceFields(emptyCampaignAudience); }}>{label('resetAudience')}</Button></div>}
-          <fieldset disabled={busy || audienceInvalid} className="ce-fields"><div className="ce-presets">{([{ key: 'all', values: {} }, { key: 'firstPurchase', values: { purchaseCountMin: 0, purchaseCountMax: 0 } }, { key: 'repeat', values: { purchaseCountMin: 1, purchaseCountMax: 5 } }, { key: 'loyal', values: { purchaseCountMin: 6 } }] as const).map(preset => <Button type="button" variant="outline" key={preset.key} aria-pressed={filterKey === campaignAudienceSelectionKey({ ...preset.values, ...(preset.key !== 'all' && filters?.lastActivityDays !== undefined ? { lastActivityDays: filters.lastActivityDays } : {}) })} onClick={() => setAudienceFields({ ...campaignAudienceFields(preset.values), lastActivityDays: preset.key === 'all' ? '' : audienceFields.lastActivityDays })}>{label(preset.key)}</Button>)}</div>
+          <fieldset disabled={busy || audienceInvalid} className="ce-fields">{segmentName && <p>{segmentName}</p>}<div className="ce-presets">{([{ key: 'all', values: {} }, { key: 'firstPurchase', values: { purchaseCountMin: 0, purchaseCountMax: 0 } }, { key: 'repeat', values: { purchaseCountMin: 1, purchaseCountMax: 5 } }, { key: 'loyal', values: { purchaseCountMin: 6 } }] as const).map(preset => <Button type="button" variant="outline" key={preset.key} aria-pressed={filterKey === campaignAudienceSelectionKey({ ...preset.values, ...(audienceFields.segmentTag ? {segmentTag:audienceFields.segmentTag}:{}), ...(preset.key !== 'all' && filters?.lastActivityDays !== undefined ? { lastActivityDays: filters.lastActivityDays } : {}) })} onClick={() => setAudienceFields({ ...campaignAudienceFields(preset.values), ...(audienceFields.segmentTag===undefined?{}:{segmentTag:audienceFields.segmentTag}), lastActivityDays: preset.key === 'all' ? '' : audienceFields.lastActivityDays })}>{label(preset.key)}</Button>)}</div>
             <div className="ce-filter-grid">{(['lastActivityDays', 'purchaseCountMin', 'purchaseCountMax'] as const).map((key, index) => <div key={key}><Label htmlFor={index === 0 ? 'ce-audience' : `ce-${key}`}>{label(index === 0 ? 'activity' : index === 1 ? 'minimum' : 'maximum')}</Label><Input id={index === 0 ? 'ce-audience' : `ce-${key}`} type="text" inputMode="numeric" pattern="[0-9]*" value={audienceFields[key]} onChange={event => setAudienceFields(values => ({ ...values, [key]: event.target.value }))} onBlur={() => blur('audience')} aria-invalid={!!fieldError('audience')} aria-describedby="ce-audience-error" /></div>)}</div><p id="ce-audience-error" className="ce-field-error" role={fieldError('audience') ? 'alert' : undefined}>{fieldError('audience')}</p>
           </fieldset><div className="ce-audience-estimate"><h3>{label('previewAudience')}</h3>{audienceDescription}<Button type="button" variant="ghost" disabled={audienceQuery.isFetching || !filters} onClick={() => { void audienceQuery.refetch(); }}>{label('refresh')}</Button></div>
         </section>
+        {marketBriefId && <label className="flex items-start gap-2"><input type="checkbox" disabled={busy} checked={measureOffer} onChange={event=>setMeasureOffer(event.target.checked)}/>{t('merchantUx.salesSector.trialOptIn')}</label>}
         <section className="cd-panel" aria-labelledby="ce-schedule-title"><h2 id="ce-schedule-title">{label('schedule')}</h2><fieldset disabled={busy} className="ce-fields"><div className="ce-mode">{[false, true].map(value => <label key={String(value)}><input type="radio" name="campaign-mode" disabled={Boolean(value && marketBriefId)} checked={scheduled === value} onChange={() => setScheduled(value)} />{label(value ? 'scheduleMode' : 'draftMode')}</label>)}</div>
           {scheduled && <div><Label htmlFor="ce-scheduledAt">{label('scheduleTime')}</Label><Input id="ce-scheduledAt" type="datetime-local" step="1" dir="ltr" value={form.scheduledAt} onChange={event => patch('scheduledAt', event.target.value)} onBlur={() => blur('scheduledAt')} aria-invalid={!!fieldError('scheduledAt')} aria-describedby="ce-zone ce-schedule-error" /><p id="ce-zone" className="cw-muted">{seed.timezone ? label('zone', { zone: seed.timezone }) : label('zoneUnavailable')}</p><p id="ce-schedule-error" className="ce-field-error" role={fieldError('scheduledAt') ? 'alert' : undefined}>{fieldError('scheduledAt')}</p></div>}
           <p className={scheduled ? 'cw-notice' : 'cw-muted'}>{label(scheduled ? 'scheduleWarning' : 'draftHint')}</p>
@@ -142,7 +147,7 @@ function CampaignEditorForm({ seed, current, sourcePending, refresh, reload }: {
       <footer className="ce-footer"><p className="cw-muted">{label(scheduled ? 'scheduleWarning' : 'draftHint')}</p><Button type="submit" disabled={busy || sourcePending || !current || !canManage || stale || uncertain}>{label('review')}</Button></footer>
     </form>
     <Dialog open={!!dialog} onOpenChange={open => { if (!open && !busy) setDialog(null); }}><DialogContent closeLabel={label('cancel')} className="cw-dialog cd-dialog ce-dialog" dir={rtl ? 'rtl' : 'ltr'} onOpenAutoFocus={event => { event.preventDefault(); heading.current?.focus({ preventScroll: true }); }} onCloseAutoFocus={event => { event.preventDefault(); if (opener.current?.isConnected) opener.current.focus(); }}><DialogHeader><DialogTitle ref={heading} tabIndex={-1}>{label(dialog === 'reload' ? 'reloadTitle' : 'reviewTitle')}</DialogTitle><DialogDescription>{label(dialog === 'reload' ? 'reloadHint' : scheduled ? 'scheduleWarning' : 'draftHint')}</DialogDescription></DialogHeader>
-      {dialog === 'review' && <><h3>{form.name}</h3>{messagePreview}<div className="ce-review-summary">{audienceDescription}<p>{label(scheduled ? 'scheduleMode' : 'draftMode')}{scheduled && <>: <bdi>{form.scheduledAt.replace('T', ' ')} · {seed.timezone}</bdi></>}</p><dl>{(['lastActivityDays', 'purchaseCountMin', 'purchaseCountMax'] as const).map((key, index) => audienceFields[key] !== '' && <div key={key}><dt>{label(index === 0 ? 'activity' : index === 1 ? 'minimum' : 'maximum')}</dt><dd>{audienceFields[key]}</dd></div>)}</dl></div>{stale && <p className="cw-error" role="alert">{label('stale')}</p>}{failure && <p className="cw-error" role="alert">{failure}</p>}</>}
+      {dialog === 'review' && <><h3>{form.name}</h3>{messagePreview}<div className="ce-review-summary">{segmentName && <p>{segmentName}</p>}{audienceDescription}<p>{label(scheduled ? 'scheduleMode' : 'draftMode')}{scheduled && <>: <bdi>{form.scheduledAt.replace('T', ' ')} · {seed.timezone}</bdi></>}</p><dl>{(['lastActivityDays', 'purchaseCountMin', 'purchaseCountMax'] as const).map((key, index) => audienceFields[key] !== '' && <div key={key}><dt>{label(index === 0 ? 'activity' : index === 1 ? 'minimum' : 'maximum')}</dt><dd>{audienceFields[key]}</dd></div>)}</dl></div>{stale && <p className="cw-error" role="alert">{label('stale')}</p>}{failure && <p className="cw-error" role="alert">{failure}</p>}</>}
       <DialogFooter><Button variant="outline" disabled={busy} onClick={() => setDialog(null)}>{label('cancel')}</Button><Button disabled={busy || (dialog === 'reload' ? !current || sourcePending : !canSave)} onClick={() => { if (dialog === 'reload') reload(); else void save(); }}>{label(busy ? 'busy' : dialog === 'reload' ? 'reloadConfirm' : scheduled ? 'confirmSchedule' : 'confirmDraft')}</Button></DialogFooter>
     </DialogContent></Dialog>
   </div>;

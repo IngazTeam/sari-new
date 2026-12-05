@@ -59,5 +59,20 @@ describe('actual campaign editor interactions', () => {
   it('does not render management fields for read-only users', async () => { m.query.data.canManage = false; await render(); expect(container.textContent).toContain(en.readOnly); expect(input('message')).toBeNull(); });
   it('does not edit a completed campaign', async () => { edit(); m.query.data.campaign.status = 'completed'; await render(); expect(container.textContent).toContain(en.locked); expect(input('message')).toBeNull(); expect(container.querySelector('a[href="/merchant/campaigns/1"]')).toBeTruthy(); });
   it('does not show stale image media or activate scheduling when it fails to load', async () => { await render(); await fill(); await change('imageUrl', 'https://example.test/image.png'); const image = container.querySelector('img')!; expect(image.getAttribute('referrerpolicy')).toBe('no-referrer'); await act(async () => image.dispatchEvent(new Event('error'))); expect(container.querySelector('img')).toBeNull(); await schedule(); await submit(); expect(document.querySelector('[role=dialog]')).toBeNull(); expect(container.textContent).toContain(en.imageFailed); });
+  it('keeps the recommended audience segment on save and when a preset changes',async()=>{
+    memory.navigate('/merchant/campaigns/new?segment=price_sensitive');await render();await fill();
+    await click(button(en.repeat));await submit();await click(button(en.confirmDraft));
+    expect(JSON.parse(m.create.mock.calls[0][0].targetAudience)).toEqual({segmentTag:'price_sensitive',purchaseCountMin:1,purchaseCountMax:5});
+  });
+  it('refuses an unknown segment without broadening the audience',async()=>{
+    memory.navigate('/merchant/campaigns/new?segment=unrecognized');await render();await fill();await submit();
+    expect(m.create).not.toHaveBeenCalled();expect(document.querySelector('[role=dialog]')).toBeNull();
+  });
+  it('saves the approved market brief with the merchant’s explicit comparison choice',async()=>{
+    memory.navigate('/merchant/campaigns/new?marketBrief=12');await render();await fill();
+    const choice=container.querySelector('input[type=checkbox]') as HTMLInputElement;
+    expect(choice.checked).toBe(false);await click(choice);await submit();await click(button(en.confirmDraft));
+    expect(m.create).toHaveBeenCalledWith(expect.objectContaining({marketBriefId:12,measureOffer:true}));
+  });
   it('renders translated Arabic without exposing translation keys', async () => { m.language = 'ar'; await render(); expect(container.querySelector('[dir=rtl]')).toBeTruthy(); expect(container.textContent).toContain(ar.title); expect(container.textContent).not.toContain('merchantUx.'); });
 });

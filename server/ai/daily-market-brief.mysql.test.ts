@@ -117,6 +117,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
         decided_by: owner.userId,
       });
       const copy = {
+        measureOffer: true,
         name: "Reviewed offer",
         message: "Offer details confirmed by merchant",
       };
@@ -129,6 +130,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
         )
       );
       expect(retry).toBe(first);
+      await expect(draftApprovedBriefCampaign(owner.merchantId,row!.id,{...copy,measureOffer:false})).rejects.toThrow();
       await expect(
         draftApprovedBriefCampaign(owner.merchantId, row!.id, {
           ...copy,
@@ -136,13 +138,14 @@ describe.skipIf(!process.env.DATABASE_URL)(
         })
       ).rejects.toThrow();
       const [draft] = await (await getPool())!.execute<any[]>(
-        "SELECT status,message,sentCount FROM campaigns WHERE merchantId=? AND id=?",
+        "SELECT status,message,sentCount,market_measurement FROM campaigns WHERE merchantId=? AND id=?",
         [owner.merchantId, first]
       );
       expect(draft[0]).toMatchObject({
         status: "draft",
         message: copy.message,
         sentCount: 0,
+        market_measurement: 1,
       });
       expect((await latestMarketBrief(owner.merchantId))?.campaignId).toBe(
         first
