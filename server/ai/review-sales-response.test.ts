@@ -46,6 +46,11 @@ describe('shared fast and full sales quality gate', () => {
     expect(await reviewSalesResponse(input)).toBe(input.response);
     expect(calls.fix).not.toHaveBeenCalled(); expect(calls.validator).toHaveBeenCalledOnce();
   });
+  it.each([4,5])('applies the assessed quality threshold to a score of %i', async score=>{
+    calls.critic.mockResolvedValue({assessed:true,passed:false,failures:['detail'],suggestions:'improve',score});
+    calls.fix.mockResolvedValue(input.response); await reviewSalesResponse(input);
+    expect(calls.fix).toHaveBeenCalledTimes(score < 5 ? 1 : 0); expect(calls.validator).toHaveBeenCalledOnce();
+  });
   it('does not rewrite a minor critic concern but still independently validates the reply', async () => {
     calls.critic.mockResolvedValue({ passed: false, failures: ['style'], suggestions: 'shorten', score: 7 });
     expect(await reviewSalesResponse(input)).toBe(input.response);

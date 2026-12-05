@@ -1578,6 +1578,8 @@ export async function handleGreenAPIWebhook(
               }
             }
           }
+        } catch { /* Channel failure must not suppress the in-app alert. */ }
+        try {
           // Also send in-app notification
           const { notifyNewMessage } = await import('../_core/notificationService');
           await notifyNewMessage(

@@ -456,7 +456,7 @@ function TeamStoreWorkspace({
                     open({ kind: 'revoke', invitation: i }, e.currentTarget)
                   }
                 >
-                  {c.revoke}
+                  {c.revoke}<span className="sr-only"> {i.email}</span>
                 </button>
               </article>
             ))}

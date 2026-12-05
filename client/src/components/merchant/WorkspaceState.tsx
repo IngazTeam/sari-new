@@ -44,7 +44,7 @@ export function WorkspaceState({ kind = 'error', onRetry, title, description, ac
       <div className="mw-state-copy">
         <p className="mw-eyebrow">{copy('مساحة التاجر · ساري', 'Sary · Merchant workspace')}</p>
         <Heading ref={heading} tabIndex={-1}>{title || config[language][0]}</Heading>
-        <p role={loading ? 'status' : undefined}>{description || config[language][1]}</p>
+        <p role={kind === 'error' || kind === 'offline' ? 'alert' : 'status'}>{description || config[language][1]}</p>
         {loading ? <div className="mw-state-loading" aria-hidden="true"><span /><span /><span /></div> : (
           <div className="mw-state-actions">
             {action || (kind === 'session' ? <Button asChild><a href="/login">{copy('تسجيل الدخول', 'Sign in')}<ArrowLeft aria-hidden="true" /></a></Button>
