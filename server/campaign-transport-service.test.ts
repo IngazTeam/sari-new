@@ -15,8 +15,8 @@ describe('campaign integration with the actual transport service',()=>{
   it('does not loosen the minimum length for unrelated keys',async()=>{
     await expect(sendMerchantWhatsApp({...input,campaignGuard:undefined,idempotencyKey:'tiny'})).rejects.toThrow('Invalid WhatsApp idempotency key');expect(mocks.execute).not.toHaveBeenCalled();
   });
-  it('blocks a valid-length campaign key without its authority before reserving transport',async()=>{
-    expect(await sendMerchantWhatsApp({...input,campaignGuard:undefined,idempotencyKey:'campaign:111:111'})).toMatchObject({accepted:false,errorCode:'campaign_authority_suppressed'});expect(mocks.execute).not.toHaveBeenCalled();expect(mocks.send).not.toHaveBeenCalled();
+  it.each(['campaign:1:1','campaign:111:111'])('blocks %s without its authority before reserving transport',async key=>{
+    expect(await sendMerchantWhatsApp({...input,campaignGuard:undefined,idempotencyKey:key})).toMatchObject({accepted:false,errorCode:'campaign_authority_suppressed'});expect(mocks.execute).not.toHaveBeenCalled();expect(mocks.send).not.toHaveBeenCalled();
   });
   it('does not enter the provider after a revoked lease',async()=>{
     mocks.authority.mockResolvedValue({allowed:false});expect(await sendMerchantWhatsApp(input)).toMatchObject({accepted:false,errorCode:'campaign_authority_suppressed'});expect(mocks.send).not.toHaveBeenCalled();

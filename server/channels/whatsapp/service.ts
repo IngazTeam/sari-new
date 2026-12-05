@@ -91,6 +91,9 @@ export async function sendMerchantWhatsApp(input: SendMerchantWhatsAppInput): Pr
 async function dispatchMerchantWhatsApp(input: SendMerchantWhatsAppInput): Promise<{
   accepted: boolean; duplicate: boolean; status: WhatsAppDeliveryStatus; providerMessageId?: string; errorCode?: string;
 }> {
+  const campaignTransport = (typeof input.idempotencyKey === 'string' && input.idempotencyKey.startsWith('campaign:')) || !!input.campaignGuard;
+  if (campaignTransport && !validCampaignTransportInput(input))
+    return {accepted:false,duplicate:false,status:'failed',errorCode:'campaign_authority_suppressed'};
   validateSendInput(input);
   const crmReplyTransport=input.idempotencyKey.startsWith('crm_reply:')||!!input.crmReplyGuard;
   if(crmReplyTransport&&(!input.crmReplyGuard||!input.idempotencyKey.startsWith('crm_reply:')||input.retryFailed))
@@ -106,14 +109,11 @@ async function dispatchMerchantWhatsApp(input: SendMerchantWhatsAppInput): Promi
   if(cartReminderTransport){const {validCartReminderTransport}=await import('../../abandoned-cart-reminder-transport');if(!validCartReminderTransport(input))return {accepted:false,duplicate:false,status:'failed',errorCode:'cart_reminder_authority_suppressed'};}
   const calendlyTransport=input.idempotencyKey.startsWith('calendly:')||!!input.calendlyGuard;
   if(calendlyTransport){const {validCalendlyNotificationTransport}=await import('../../integrations/calendly-notification');if(!validCalendlyNotificationTransport(input))return {accepted:false,duplicate:false,status:'failed',errorCode:'calendly_authority_suppressed'};}
-  const campaignTransport = input.idempotencyKey.startsWith('campaign:') || !!input.campaignGuard;
   const wooOrderTransport = input.idempotencyKey.startsWith('woo-reviewed-notice:') || !!input.wooOrderGuard;
   if(wooOrderTransport){
     const {validWooOrderNotificationTransport}=await import('../../integrations/woocommerce-order-notification');
     if(!validWooOrderNotificationTransport(input))return {accepted:false,duplicate:false,status:'failed',errorCode:'woo_order_authority_suppressed'};
   }
-  if (campaignTransport && !validCampaignTransportInput(input))
-    return {accepted:false,duplicate:false,status:'failed',errorCode:'campaign_authority_suppressed'};
   await ensureChannelSchema();
   const pool = await getPool();
   if (!pool) throw new Error('Database unavailable');
