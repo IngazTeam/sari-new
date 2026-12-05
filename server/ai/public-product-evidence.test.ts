@@ -28,7 +28,7 @@ const analysis = {
   action: "respond",
 } as ConversationUnderstanding;
 const description = "يدوم ٨ ساعات على القماش";
-function page(name: string, url = product.productUrl) {
+function page(name: string, url = product.productUrl, sku: string | null = product.sku) {
   return {
     ok: true,
     url,
@@ -38,7 +38,7 @@ function page(name: string, url = product.productUrl) {
       JSON.stringify({
         "@type": "Product",
         name,
-        sku: product.sku,
+        ...(sku ? { sku } : {}),
         description,
       }) +
       "</script>",
@@ -120,10 +120,11 @@ it("ignores a similar name, redirected listing, foreign tenant and URL containin
   vi.stubEnv("SARI_PUBLIC_PRODUCT_RESEARCH", "true");
   transport
     .mockResolvedValueOnce(page("عنبر مركز"))
+    .mockResolvedValueOnce(page(product.name,product.productUrl,null))
     .mockResolvedValueOnce(
       page(product.name, "https://other.example.test/item")
     );
-  for (let i = 0; i < 2; i++)
+  for (let i = 0; i < 3; i++)
     expect(
       await publicProductEvidence(8, analysis, [product], "كم يدوم؟")
     ).toBeNull();
@@ -138,5 +139,5 @@ it("ignores a similar name, redirected listing, foreign tenant and URL containin
       "كم يدوم؟"
     )
   ).toBeNull();
-  expect(transport).toHaveBeenCalledTimes(2);
+  expect(transport).toHaveBeenCalledTimes(3);
 });

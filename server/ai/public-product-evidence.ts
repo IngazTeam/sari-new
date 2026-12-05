@@ -38,7 +38,7 @@ function descriptions(html: string, product: Product) {
           ![item?.["@type"]].flat().includes("Product") ||
           typeof item?.name !== "string" ||
           !names.includes(normalize(item.name)) ||
-          (product.sku && item.sku && product.sku !== item.sku) ||
+          (product.sku && product.sku !== item.sku) ||
           typeof item.description !== "string" ||
           !item.description.trim()
         )
