@@ -21,6 +21,11 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("../client/src/lib/trpc", () => ({
   trpc: {
+    sariBrain:{
+      latestMarketBrief:{useQuery:()=>({data:null,isError:false})},
+      getSalesSector:{useQuery:()=>({data:{canManage:false}})},
+      decideMarketBrief:{useMutation:()=>({isPending:false,isError:false})},
+    },
     merchants: {
       getCurrent: {
         useQuery: () => ({

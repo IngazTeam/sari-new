@@ -1192,6 +1192,10 @@ export async function handleGreenAPIWebhook(
                   });
                   if (transcript && transcript.trim()) {
                     incomingText = transcript.trim();
+                    if (quotedEscalationMessageId(payload)) {
+                      const {captureMerchantVoiceTranscript}=await import('../automation/merchant-voice-proof');
+                      await captureMerchantVoiceTranscript(instance.merchantId,rawAudioUrl!,audioBuf,incomingText);
+                    }
                   }
                 } catch (voiceErr) {
                   console.warn('[MerchantMode] Voice transcription failed (staying in merchant mode):', voiceErr);
@@ -1230,6 +1234,14 @@ export async function handleGreenAPIWebhook(
 
           const exactQuote = quotedEscalationMessageId(payload);
           const safeInstanceApiUrl = resolveGreenApiBaseUrl(instance.apiUrl);
+          if (exactQuote) {
+            const { reviewQuotedMarketBrief } = await import('../ai/daily-market-brief');
+            const review = await reviewQuotedMarketBrief(instance.merchantId, incomingText, exactQuote);
+            if (review) {
+              const ack = await sendMessageWithCredentials(instance.instanceId, instance.token, safeInstanceApiUrl, customerPhone, review);
+              return {success:ack.success,message:'Market brief review handled'};
+            }
+          }
           if (!exactQuote) {
             const {handleTeachingDialogue}=await import('../ai/teaching-dialogue-handler');
             const draft=await handleTeachingDialogue(instance.merchantId,incomingText,true);
@@ -1926,10 +1938,13 @@ export async function handleGreenAPIWebhook(
       const { computeRemainingHumanDelayMs } = await import('../messaging/human-presence');
       const richReply = await parseAICommands(response, instance.merchantId);
       response = richReply.text;
+      const voiceMessage = ['voiceMessage','audioMessage'].includes(payload.messageData.typeMessage);
+      const voice = !groupChatId && voiceMessage && process.env.SARI_GEMINI_TTS_MODEL
+        ? await (await import('../ai/sales-reply-audio')).salesReplyAudio(instance.merchantId, conversationId, incomingMsgId, response) : null;
       const replyPlan = buildReplyPlan({
         merchantId: instance.merchantId, instanceId: instance.id, providerAccount: instance.instanceId,
         eventId: payload.idMessage, conversationId, incomingMessageId: incomingMsgId, ownershipVersion: replyOwnershipVersion,
-        to: groupChatId || customerPhone, text: response, welcome: plannedWelcome, media: richReply.media,
+        to: groupChatId || customerPhone, text: response, welcome: plannedWelcome, media: voice ? [...richReply.media, voice] : richReply.media,
         humanMultiBubble: !groupChatId,
       });
       dispatchedEffectKeys = replyPlan.effects.map(e => e.idempotencyKey).filter(Boolean);

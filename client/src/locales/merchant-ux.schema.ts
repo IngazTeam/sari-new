@@ -175,7 +175,12 @@ export type MerchantUxCopy = {
   followupPolicy: CopySection<readonly ['title', 'description', 'enabled', 'disableHint', 'timezone', 'timezoneHint',
     'weeklyLimit', 'startHour', 'endHour', 'scope', 'invalid', 'loading', 'loadFailed', 'refresh', 'saving', 'save', 'readOnly', 'failed', 'saved']>;
   salesSector: CopySection<readonly ['title', 'description', 'general', 'training', 'recruitment', 'store', 'loading', 'loadFailed',
-    'refresh', 'select', 'scope', 'currentGuide', 'saving', 'save', 'readOnly', 'failed', 'saved']>;
+    'briefDraft', 'briefReport',
+    'opportunityName','opportunityStage','opportunityReview','opportunityProducts',
+    'replenishmentCategory', 'replenishmentDays',
+    'refresh', 'select', 'activity', 'question', 'voiceDialect', 'textOnly', 'saudi', 'gulf', 'egyptian', 'levantine', 'standardArabic', 'marketCity','marketCountry','marketConsent',
+    'eligibleGift','reviewGifts','qualificationHistory','qualificationReadiness','qualificationPaused','qualificationUnknown','qualificationLoading','qualificationError','qualificationEmpty',
+    'briefTitle','briefError','briefApprove','briefDismiss','briefApproved','briefDismissed','briefPending','briefResearching','briefNoEvidence','scope', 'currentGuide', 'saving', 'save', 'readOnly', 'failed', 'saved']>;
   zidReconciliation: CopySection<readonly ['title', 'description', 'projection', 'unknown', 'legacy', 'waiting', 'readOnly',
     'orderId', 'attestation', 'checking', 'verify', 'failed', 'projectionRetry', 'verified', 'loading', 'loadFailed', 'refresh', 'empty', 'older']>;
   checkoutInvoice: CopySection<readonly ['title', 'description', 'attestation', 'approve', 'saving', 'approved', 'failed', 'link', 'noLink']>;

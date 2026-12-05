@@ -1,7 +1,7 @@
 // Storage helpers supporting S3 / DigitalOcean Spaces / Cloudflare R2
 // with clean fallback to the Biz-provided Forge storage proxy.
 
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { ENV } from './_core/env';
 
@@ -115,6 +115,28 @@ async function resolveS3DownloadUrl(
     new GetObjectCommand({ Bucket: config.bucket, Key: key }),
     { expiresIn: 3600 }
   );
+}
+
+/** Voice carriers receive an expiring URL. Keep customer speech off the public storage proxy. */
+export async function getOrCreatePrivateReplyAudio(key: string, create: () => Promise<Buffer | null>) {
+  if (!/^audio\/sales-reply\/[1-9]\d*\/[a-f0-9]{64}\.ogg$/.test(key)) throw Error('Invalid voice key');
+  const config = getS3Config();
+  const voiceBucket=process.env.SARI_PRIVATE_VOICE_BUCKET?.trim();
+  if (!config || !voiceBucket || voiceBucket === config.bucket && config.publicUrl) return null;
+  const client = getS3Client(config);
+  const object = { Bucket: voiceBucket, Key: key };
+  try { await client.send(new HeadObjectCommand(object)); }
+  catch (e) {
+    if ((e as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode !== 404) throw e;
+    const body = await create();
+    if (!body) return null;
+    try { await client.send(new PutObjectCommand({ ...object, Body: body, ContentType: 'audio/ogg',
+      CacheControl:'private, no-store', IfNoneMatch:'*' })); }
+    catch (writeError) {
+      if ((writeError as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode !== 412) throw writeError;
+    }
+  }
+  return getSignedUrl(client, new GetObjectCommand(object), { expiresIn: 900 });
 }
 
 function getStorageConfig(): StorageConfig {

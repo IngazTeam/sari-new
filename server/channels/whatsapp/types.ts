@@ -69,6 +69,8 @@ export type SendMerchantWhatsAppInput = WhatsAppSendRequest & {
   promotionGuard?: import('../../promotion-banner-transport').PromotionBannerGuard;
   campaignGuard?: import('../../campaign-transport').CampaignTransportGuard;
   followUpGuard?: { id: number; token: string };
+  stockWatchGuard?: { id: number; source: number };
+  marketBriefId?: number;
   replyGuard?: import('../../ai/conversation-handoff').ConversationReplyGuard;
   escalationGuard?: import('../../ai/escalation-relay').EscalationTransportGuard;
   salesOfferGuard?: import('../../ai/sales-offer-delivery').SalesOfferTransportGuard;

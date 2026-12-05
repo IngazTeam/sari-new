@@ -253,7 +253,8 @@ describe.each(["fast", "full"])(
       });
       const reviewer = await vi.importActual<typeof import("./review-sales-response")>("./review-sales-response");
       m.review.mockImplementation(reviewer.reviewSalesResponse);
-      const drafts = ["أرشّح لك عطر العنبر المركز بسعر ٤٥٠ ريال.", "العطر بتركيز أعلى. وش الحد المناسب لك؟"];
+      const drafts = ["أرشّح لك عطر العنبر المركز بسعر ٤٥٠ ريال.", "وش الحد المناسب لك؟",
+        "يناسبك عطر العنبر اليومي بسعر ٢٧٥ ريال بدل عطر العنبر المركز. تحب نكمل عليه؟"];
       m.call.mockImplementation(async (_messages, options) => {
         if (options.taskType === 'sari.response.critique') return JSON.stringify({ passed: true, failures: [], suggestions: '', score: 9 });
         if (options.taskType === 'sari.response.validate') return '{"violations":[]}';
@@ -277,9 +278,9 @@ describe.each(["fast", "full"])(
       expect(last).toMatch(/٢٧٥|275/);
       expect(last).toContain("بدل عطر العنبر المركز");
       expect(last).not.toMatch(/عطر العنبر الخاص|وش الحد|خصم/);
-      expect(m.call.mock.calls.filter(([, options]) => options.taskType === 'sari.reply')).toHaveLength(2);
+      expect(m.call.mock.calls.filter(([, options]) => options.taskType === 'sari.reply')).toHaveLength(3);
       expect(m.review).toHaveBeenCalledTimes(3);
-      expect(observedDrafts.mock.calls.map(([source]) => source)).toEqual(['model', 'model', 'catalog']);
+      expect(observedDrafts.mock.calls.map(([source]) => source)).toEqual(['model', 'model', 'model']);
       expect(observedDrafts.mock.calls[2][2]).toEqual(expect.arrayContaining([7, 8]));
     });
     it.each([true,false])('uses only fresh promotion evidence in this turn, present=%s',async present=>{
@@ -298,7 +299,7 @@ describe.each(["fast", "full"])(
       });
       m.byaan.mockImplementation(async()=>{expect(m.memory).toHaveBeenCalledOnce();return 'هذه تفاصيل الخيار المناسب.';});
       const response=await chatWithSari(input);
-      expect(response).toBe(fail?'تعذر فهم سياق المحادثة الآن. أعد إرسال سؤالك أو اطلب المساعدة من فريق النشاط لمراجعة طلبك.':'هذه تفاصيل الخيار المناسب.');
+      expect(response).toBe(fail?'وش تفضّل الآن، نراجع خيارًا بعينه أو تقارن بين البدائل المتاحة؟':'هذه تفاصيل الخيار المناسب.');
       if(fail)expect(m.byaan).not.toHaveBeenCalled();
       expect(m.call).not.toHaveBeenCalled();expect(response).not.toContain('private');
     });
@@ -410,7 +411,7 @@ describe.each(["fast", "full"])(
     });
     it("does not generate a response if scoped agent assignment loses conversation authority", async () => {
       m.agent.mockRejectedValue(Error("Checkout source superseded"));
-      expect(await chatWithSari(input)).toContain("تعذر فهم سياق المحادثة");
+      expect(await chatWithSari(input)).toContain("تقارن بين البدائل");
       expect(m.call).not.toHaveBeenCalled();
     });
     it.each([

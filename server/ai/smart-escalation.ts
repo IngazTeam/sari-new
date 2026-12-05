@@ -130,7 +130,7 @@ const escalationChainSchema = z.array(z.object({
   order: z.number().int().min(1).max(10),
 })).max(5);
 
-async function getEscalationChain(merchantId: number): Promise<EscalationContact[]> {
+export async function getEscalationChain(merchantId: number, allowAccountPhone = true): Promise<EscalationContact[]> {
   let merchant: any = null;
   
   // Try Drizzle first, fall back to raw SQL if it fails (e.g. missing column like logo_url)
@@ -161,7 +161,7 @@ async function getEscalationChain(merchantId: number): Promise<EscalationContact
   try {
     const raw = (merchant as any).escalationPhones;
     if (raw) {
-      const parsed = JSON.parse(raw);
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       const chain = escalationChainSchema.parse(parsed);
       if (chain.length > 0) return chain.sort((a, b) => a.order - b.order);
     }
@@ -170,7 +170,7 @@ async function getEscalationChain(merchantId: number): Promise<EscalationContact
   }
 
   // Fallback to legacy single phone
-  const phone = (merchant as any).emergencyPhone || merchant.phone;
+  const phone = allowAccountPhone ? merchant.emergencyPhone || merchant.phone : merchant.emergencyPhone;
   if (phone) return [{ phone, label: 'المسؤول', order: 1 }];
 
   return [];

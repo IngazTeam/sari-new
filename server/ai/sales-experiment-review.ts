@@ -8,7 +8,7 @@ import { loadCompletedLearningPolicyOutputs } from './learning-policy-output-rev
 import { readOutputReview } from './learning-policy-output-review-store';
 import { outputReviewRubricDigest } from './learning-policy-output-review-contract';
 import { getCurrentLearningPolicyEvaluationRoute } from './learning-policy-evaluation';
-import { getSalesSectorPlaybook } from '../../shared/sales-sector-playbooks';
+import { tenantSalesGuide } from '../../shared/sales-sector-playbooks';
 import { policyArtifactDigest } from './learning-policy-evaluation-bundle';
 import { prepareSalesExperimentReviewInput, recordSalesExperimentReviewInput, salesExperimentReviewBasis,
   salesExperimentReviewSnapshot, salesExperimentReviewHistoryInput, salesExperimentReviewWorkspaceInput, type RecordSalesExperimentReviewInput } from './sales-experiment-review-contract';
@@ -52,8 +52,8 @@ async function currentBasis(c: PoolConnection, merchant: number, protocolId: num
   if (candidate.baselineDigest !== p.candidate.baselineDigest || candidate.sourceDigest !== p.candidate.sourceDigest
     || candidate.reviewId !== p.candidate.preparationReviewId) conflict();
   const cohort = await loadSalesExperimentCohort(c, merchant, protocolId);
-  const [sectorRows] = await c.execute<any[]>('SELECT playbook_id,revision FROM ai_sales_sector_settings WHERE merchant_id=? FOR SHARE', [merchant]);
-  const requested = sectorRows[0]?.playbook_id ?? 'general', sector = getSalesSectorPlaybook(requested);
+  const [sectorRows] = await c.execute<any[]>('SELECT playbook_id,revision,sector_detail FROM ai_sales_sector_settings WHERE merchant_id=? FOR SHARE', [merchant]);
+  const requested = sectorRows[0]?.playbook_id ?? 'general', { playbook: sector } = tenantSalesGuide(requested, sectorRows[0]?.sector_detail);
   if (requested !== sector.id || Number(sectorRows[0]?.revision ?? 0) !== p.sector.revision || policyArtifactDigest(sector) !== p.sector.digest) conflict();
   const [runs] = await c.execute<any[]>('SELECT * FROM ai_learning_policy_evaluations WHERE merchant_id=? AND id=? FOR SHARE', [merchant, runId]);
   if (runs.length !== 1) conflict();

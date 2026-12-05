@@ -2773,6 +2773,12 @@ export const loyaltyRedemptions = mysqlTable("loyalty_redemptions", {
 	]);
 
 // Type exports for Loyalty System
+export const salesGiftAllocations=mysqlTable('sales_gift_allocations',{
+  redemptionId:int('redemption_id').primaryKey().references(()=>loyaltyRedemptions.id,{onDelete:'cascade'}),
+  merchantId:int('merchant_id').notNull().references(()=>merchants.id,{onDelete:'cascade'}),productId:int('product_id').notNull(),
+  costMinor:int('cost_minor'),currency:varchar({length:3}).notNull(),state:mysqlEnum(['allocated','issued','released']).default('allocated').notNull(),
+  createdAt:timestamp('created_at',{mode:'string'}).defaultNow().notNull(),updatedAt:timestamp('updated_at',{mode:'string'}).defaultNow().onUpdateNow().notNull(),
+},t=>[index('idx_gift_allocation_merchant').on(t.merchantId,t.state)]);
 export type LoyaltySettings = InferSelectModel<typeof loyaltySettings>;
 export type InsertLoyaltySettings = InferInsertModel<typeof loyaltySettings>;
 export type LoyaltyTier = InferSelectModel<typeof loyaltyTiers>;
@@ -3763,12 +3769,45 @@ export const sariResponseCache = mysqlTable("sari_response_cache", {
 
 // --- Sales Quotations ---
 export const aiSalesSectorSettings = mysqlTable('ai_sales_sector_settings', {
+	sectorDetail: json('sector_detail'),
+	voiceDialect: varchar('voice_dialect', { length: 16 }),
 	merchantId: int('merchant_id').primaryKey().references(() => merchants.id, { onDelete: 'cascade' }),
 	playbookId: varchar('playbook_id', { length: 64 }).notNull(),
 	revision: int('revision').default(1).notNull(),
 	updatedBy: int('updated_by').notNull(),
 	updatedAt: datetime('updated_at', { mode: 'string', fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).notNull(),
 });
+export const salesStockWatches = mysqlTable('sales_stock_watches', {
+  id: int().autoincrement().primaryKey(),
+  merchantId: int('merchant_id').notNull().references(() => merchants.id, { onDelete: 'cascade' }),
+  conversationId: int('conversation_id').notNull().references(() => conversations.id, { onDelete: 'cascade' }),
+  productId: int('product_id').notNull().references(() => products.id, { onDelete: 'cascade' }),
+  sourceMessageId: int('source_message_id').notNull().references(() => messages.id, { onDelete: 'cascade' }),
+  variantKey:int('variant_key').default(0).notNull(), watchKind:mysqlEnum('watch_kind',['stock','seat']).default('stock').notNull(),
+  dayPart:mysqlEnum('day_part',['any','morning','evening']).default('any').notNull(),
+  state: mysqlEnum(['waiting','cancelled','notified','review']).default('waiting').notNull(),
+  providerMessageId: varchar('provider_message_id', { length: 255 }),
+  updatedAt: datetime('updated_at', { mode: 'string', fsp: 3 }).default(sql`CURRENT_TIMESTAMP(3)`).notNull(),
+}, t => [uniqueIndex('uq_sales_stock_watch').on(t.merchantId, t.conversationId, t.productId,t.variantKey), index('idx_stock_watch_due').on(t.state, t.productId, t.id)]);
+export const salesOpportunityReviews = mysqlTable('sales_opportunity_reviews', {
+  merchantId:int('merchant_id').notNull().references(()=>merchants.id,{onDelete:'cascade'}),
+  profileId:int('profile_id').notNull().references(()=>customerProfiles.id,{onDelete:'cascade'}),
+  sourceMessageId:int('source_message_id').notNull().references(()=>messages.id,{onDelete:'cascade'}),
+  opportunityName:varchar('opportunity_name',{length:100}).notNull(),
+  readiness:tinyint({unsigned:true}),actorId:int('actor_id').references(()=>users.id,{onDelete:'set null'}),
+  revision:int({unsigned:true}).notNull().default(1),
+  updatedAt:datetime('updated_at',{mode:'string',fsp:3}).notNull().default(sql`CURRENT_TIMESTAMP(3)`),
+},t=>[primaryKey({columns:[t.merchantId,t.profileId,t.sourceMessageId]})]);
+
+export const salesMarketBriefs = mysqlTable('sales_market_briefs', {
+  campaignId:int('campaign_id').unique('uq_market_brief_campaign'), campaignRequest:char('campaign_request',{length:64}),
+  id:int().autoincrement().primaryKey(), merchantId:int('merchant_id').notNull().references(()=>merchants.id,{onDelete:'cascade'}),
+  marketDay:date('market_day',{mode:'string'}).notNull(), scopeDigest:char('scope_digest',{length:64}).notNull(),
+  state:mysqlEnum(['researching','ready','no_sources','unavailable']).default('researching').notNull(),
+  findings:json(), recommendation:varchar({length:700}), decision:mysqlEnum(['proposed','approved','dismissed']).default('proposed').notNull(),
+  decidedBy:int('decided_by'), decisionEvent:char('decision_event',{length:64}), merchantNote:varchar('merchant_note',{length:400}), notificationReceipt:varchar('notification_receipt',{length:255}),
+  createdAt:datetime('created_at',{mode:'string',fsp:3}).default(sql`CURRENT_TIMESTAMP(3)`).notNull(),
+}, t=>[uniqueIndex('uq_merchant_market_day').on(t.merchantId,t.marketDay)]);
 
 export const salesQuotations = mysqlTable("sales_quotations", {
 	id: int().autoincrement().primaryKey(),
@@ -4394,7 +4433,7 @@ export const merchantOnboardingSessions = mysqlTable('merchant_onboarding_sessio
   merchantId:int('merchant_id').primaryKey().references(()=>merchants.id,{onDelete:'cascade'}),
   version:int().notNull(),status:varchar({length:20}).notNull(),fieldKey:varchar('field_key',{length:50}),
   instanceId:int('instance_id').notNull(),recipient:varchar({length:20}).notNull(),deliveryKey:varchar('delivery_key',{length:100}).notNull(),
-  promptText:text('prompt_text').notNull(),updatedAt:timestamp('updated_at',{mode:'string',fsp:3}).defaultNow().onUpdateNow().notNull(),
+  promptText:text('prompt_text').notNull(),voiceUrlDigest:char('voice_url_digest',{length:64}),updatedAt:timestamp('updated_at',{mode:'string',fsp:3}).defaultNow().onUpdateNow().notNull(),
 });
 export const merchantOnboardingEvents = mysqlTable('merchant_onboarding_events', {
   id:int().autoincrement().primaryKey(),merchantId:int('merchant_id').notNull().references(()=>merchants.id,{onDelete:'cascade'}),
@@ -4432,6 +4471,7 @@ export const whatsappInboundJobs = mysqlTable('whatsapp_inbound_jobs', {
   attempts: int().default(0).notNull(),
   startedAt: datetime('started_at', { mode: 'string', fsp: 3 }),
   replyPlanJson: json('reply_plan_json'),
+  merchantVoiceProof: json('merchant_voice_proof'),
   errorCode: varchar('error_code', { length: 100 }),
   resolutionNote: varchar('resolution_note', { length: 1000 }),
   resolvedBy: int('resolved_by'),
@@ -5406,7 +5446,7 @@ export const merchantCampaignProposals = mysqlTable('merchant_campaign_proposals
   suggestedMessageAr: text('suggested_message_ar').notNull(),
   targetCustomerCount: int('target_customer_count', { unsigned: true }).notNull().default(0),
   targetPercentage: tinyint('target_percentage', { unsigned: true }).notNull().default(0),
-  estimatedConversionPct: tinyint('estimated_conversion_pct', { unsigned: true }).notNull().default(0),
+  estimatedConversionPct: tinyint('estimated_conversion_pct', { unsigned: true }),
   occasionCode: varchar('occasion_code', { length: 64 }),
   status: mysqlEnum('status', ['proposed', 'approved', 'dismissed', 'launched']).notNull().default('proposed'),
   createdAt: datetime('created_at', { mode: 'string', fsp: 3 }).notNull().default(sql`CURRENT_TIMESTAMP(3)`),

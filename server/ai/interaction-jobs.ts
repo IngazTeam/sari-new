@@ -15,7 +15,7 @@ export async function assertInteractionSchema() {
   const { assertBookingAgreementSchema } = await import('./booking-agreements');
   await assertBookingAgreementSchema();
   await assertRuntimeSchema('sales interaction events', [
-    { table: 'ai_sales_sector_settings', columns: ['playbook_id', 'revision', 'updated_by'] },
+    { table: 'ai_sales_sector_settings', columns: ['playbook_id', 'revision', 'updated_by', 'sector_detail', 'voice_dialect'] },
     { table: 'ai_interaction_jobs', columns: ['reply_origin', 'reply_digest', 'reply_plan', 'sales_delivery_id', 'outgoing_message_reference'], uniqueIndexes: ['uq_ai_interaction_message'] },
     { table: 'sari_learning_signals', columns: ['source_key'], uniqueIndexes: ['uq_learning_source'] },
     { table: 'ai_learning_proposals' },

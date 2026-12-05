@@ -41,6 +41,8 @@ function CampaignEditorForm({ seed, current, sourcePending, refresh, reload }: {
   const campaign = seed.campaign, id = campaign?.id, rtl = i18n.language.startsWith('ar'), locale = rtl ? 'ar-SA' : 'en-US';
   const number = (value: number) => value.toLocaleString(locale);
   const prefillParams = !campaign ? new URLSearchParams(search) : null;
+  const briefParam = prefillParams?.get('marketBrief');
+  const marketBriefId = briefParam && /^[1-9]\d{0,9}$/.test(briefParam) ? Number(briefParam) : undefined;
   const prefillName = prefillParams?.get('title')?.trim().slice(0, 255) || '';
   const prefillMessage = prefillParams?.get('message')?.trim().slice(0, 3800) || '';
   const [form, setForm] = useState({ name: campaign?.name ?? prefillName, message: campaign?.message ?? prefillMessage, imageUrl: campaign?.imageUrl ?? '', scheduledAt: campaignScheduleField(campaign?.scheduledAt ?? null, seed.timezone) ?? '' });
@@ -92,7 +94,7 @@ function CampaignEditorForm({ seed, current, sourcePending, refresh, reload }: {
     try {
       const result = id
         ? await updated.mutateAsync({ ...common, id, expectedDefinition: campaign!.definitionKey, imageUrl, scheduledAt: resolved.status === 'valid' ? new Date(resolved.iso) : null })
-        : await created.mutateAsync({ ...common, imageUrl: imageUrl ?? undefined, scheduledAt: resolved.status === 'valid' ? new Date(resolved.iso) : undefined });
+        : await created.mutateAsync({ ...common, ...(marketBriefId ? {marketBriefId} : {}), imageUrl: imageUrl ?? undefined, scheduledAt: resolved.status === 'valid' ? new Date(resolved.iso) : undefined });
       if (!mounted.current || scope.current !== submitted) return;
       const savedId = id ?? (result as { id?: number } | undefined)?.id;
       if (!Number.isSafeInteger(savedId) || !savedId || savedId <= 0 || (id ? (result as { success?: boolean })?.success !== true : (result as { merchantId?: number })?.merchantId !== seed.merchantId)) throw Error('Unverified save result');
@@ -132,7 +134,7 @@ function CampaignEditorForm({ seed, current, sourcePending, refresh, reload }: {
             <div className="ce-filter-grid">{(['lastActivityDays', 'purchaseCountMin', 'purchaseCountMax'] as const).map((key, index) => <div key={key}><Label htmlFor={index === 0 ? 'ce-audience' : `ce-${key}`}>{label(index === 0 ? 'activity' : index === 1 ? 'minimum' : 'maximum')}</Label><Input id={index === 0 ? 'ce-audience' : `ce-${key}`} type="text" inputMode="numeric" pattern="[0-9]*" value={audienceFields[key]} onChange={event => setAudienceFields(values => ({ ...values, [key]: event.target.value }))} onBlur={() => blur('audience')} aria-invalid={!!fieldError('audience')} aria-describedby="ce-audience-error" /></div>)}</div><p id="ce-audience-error" className="ce-field-error" role={fieldError('audience') ? 'alert' : undefined}>{fieldError('audience')}</p>
           </fieldset><div className="ce-audience-estimate"><h3>{label('previewAudience')}</h3>{audienceDescription}<Button type="button" variant="ghost" disabled={audienceQuery.isFetching || !filters} onClick={() => { void audienceQuery.refetch(); }}>{label('refresh')}</Button></div>
         </section>
-        <section className="cd-panel" aria-labelledby="ce-schedule-title"><h2 id="ce-schedule-title">{label('schedule')}</h2><fieldset disabled={busy} className="ce-fields"><div className="ce-mode">{[false, true].map(value => <label key={String(value)}><input type="radio" name="campaign-mode" checked={scheduled === value} onChange={() => setScheduled(value)} />{label(value ? 'scheduleMode' : 'draftMode')}</label>)}</div>
+        <section className="cd-panel" aria-labelledby="ce-schedule-title"><h2 id="ce-schedule-title">{label('schedule')}</h2><fieldset disabled={busy} className="ce-fields"><div className="ce-mode">{[false, true].map(value => <label key={String(value)}><input type="radio" name="campaign-mode" disabled={Boolean(value && marketBriefId)} checked={scheduled === value} onChange={() => setScheduled(value)} />{label(value ? 'scheduleMode' : 'draftMode')}</label>)}</div>
           {scheduled && <div><Label htmlFor="ce-scheduledAt">{label('scheduleTime')}</Label><Input id="ce-scheduledAt" type="datetime-local" step="1" dir="ltr" value={form.scheduledAt} onChange={event => patch('scheduledAt', event.target.value)} onBlur={() => blur('scheduledAt')} aria-invalid={!!fieldError('scheduledAt')} aria-describedby="ce-zone ce-schedule-error" /><p id="ce-zone" className="cw-muted">{seed.timezone ? label('zone', { zone: seed.timezone }) : label('zoneUnavailable')}</p><p id="ce-schedule-error" className="ce-field-error" role={fieldError('scheduledAt') ? 'alert' : undefined}>{fieldError('scheduledAt')}</p></div>}
           <p className={scheduled ? 'cw-notice' : 'cw-muted'}>{label(scheduled ? 'scheduleWarning' : 'draftHint')}</p>
         </fieldset></section>

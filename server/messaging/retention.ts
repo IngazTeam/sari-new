@@ -42,7 +42,7 @@ export async function purgeCompletedInboundPayloads(
   let redacted = 0;
   if (remaining > 0) {
     const [result] = await pool.execute<any>(
-      `UPDATE whatsapp_inbound_jobs j SET j.payload_json=JSON_OBJECT('redacted',true),
+      `UPDATE whatsapp_inbound_jobs j SET j.payload_json=JSON_OBJECT('redacted',true),j.merchant_voice_proof=NULL,
          j.reply_plan_json=NULL,j.updated_at=j.updated_at
        WHERE ${eligible} AND NOT ${activeKnowledgeReferenceSql}
        ORDER BY j.id LIMIT ${remaining}`

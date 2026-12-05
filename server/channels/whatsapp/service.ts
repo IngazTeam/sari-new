@@ -145,7 +145,7 @@ async function dispatchMerchantWhatsApp(input: SendMerchantWhatsAppInput): Promi
         (merchant_id, message_id, instance_id, provider, idempotency_key, direction, status, request_json)
        SELECT ?, ?, ?, ?, ?, 'outgoing', 'queued', ? FROM merchants WHERE id=? FOR SHARE`,
       [input.merchantId, input.messageId || null, instance.id, config.provider, input.idempotencyKey,
-        JSON.stringify({ to: input.to, kind: input.kind, text: input.text, mediaUrl: input.mediaUrl,
+        JSON.stringify({ to: input.to, kind: input.kind, text: input.text, mediaUrl: input.mediaUrl, stockWatchGuard: input.stockWatchGuard, marketBriefId: input.marketBriefId,
           fileName: input.fileName, template: input.template, campaignGuard:input.campaignGuard, inboundJobId: execution?.id, escalationGuard: input.escalationGuard, sallaOrderGuard: input.sallaOrderGuard, wooOrderGuard:input.wooOrderGuard, calendlyGuard:input.calendlyGuard,cartReminderGuard:input.cartReminderGuard,orderNoticeGuard:input.orderNoticeGuard,
           replyGuard: input.replyGuard, promotionGuard:input.promotionGuard, salesOfferGuard: input.salesOfferGuard, salesReplyGuard: input.salesReplyGuard, quotationGuard: input.quotationGuard, coachingGuard: input.coachingGuard, onboardingGuard: input.onboardingGuard, staffReplyGuard:input.staffReplyGuard, crmReplyGuard:input.crmReplyGuard, staffVoiceGuard:input.staffVoiceGuard, staffCompatibilityGuard:input.staffCompatibilityGuard, staffCompatibilityVoiceGuard:input.staffCompatibilityVoiceGuard, bookingNoticeGuard: input.bookingNoticeGuard, appointmentReminderGuard: input.appointmentReminderGuard }), input.merchantId]
     );
@@ -161,6 +161,20 @@ async function dispatchMerchantWhatsApp(input: SendMerchantWhatsAppInput): Promi
     const existing = (rows as any[])?.[0];
     if (!existing) throw error;
     const priorRequest = typeof existing.request_json === 'string' ? JSON.parse(existing.request_json) : existing.request_json;
+    // This status is written exclusively before the provider is entered. Competing
+    // restock workers can rearm it once after availability and consent return.
+    if (input.stockWatchGuard && existing.error_code === 'stock_watch_suppressed' && existing.status === 'failed'
+        && priorRequest?.stockWatchGuard?.id === input.stockWatchGuard.id
+        && priorRequest.stockWatchGuard.source === input.stockWatchGuard.source && priorRequest.to === input.to
+        && priorRequest.text === input.text && !existing.provider_message_id) {
+      const { canDispatchStockWatch } = await import('../../ai/stock-watch');
+      if (await canDispatchStockWatch(input)) {
+        const [retry] = await pool.execute<any>(`UPDATE whatsapp_message_deliveries SET status='queued',error_code=NULL,status_updated_at=NOW()
+          WHERE merchant_id=? AND idempotency_key=? AND instance_id=? AND status='failed' AND error_code='stock_watch_suppressed' AND provider_message_id IS NULL`,
+          [input.merchantId,input.idempotencyKey,instance.id]);
+        reserved = retry.affectedRows === 1;
+      }
+    }
     if(promotionTransport||priorRequest?.promotionGuard){const {samePromotionBannerRequest}=await import('../../promotion-banner-transport');if(!samePromotionBannerRequest(input,priorRequest))return {accepted:false,duplicate:true,status:'failed',errorCode:'promotion_banner_suppressed'};}
     if(cartReminderTransport){const {sameCartReminderRequest}=await import('../../abandoned-cart-reminder-transport');if(!sameCartReminderRequest(input,priorRequest))return {accepted:false,duplicate:true,status:'failed',errorCode:'cart_reminder_authority_suppressed'};}
     if(calendlyTransport){const {sameCalendlyNotificationRequest}=await import('../../integrations/calendly-notification');if(!sameCalendlyNotificationRequest(input,priorRequest))return {accepted:false,duplicate:true,status:'failed',errorCode:'calendly_authority_suppressed'};}
@@ -170,6 +184,8 @@ async function dispatchMerchantWhatsApp(input: SendMerchantWhatsAppInput): Promi
         && !cartReminderTransport && !priorRequest?.cartReminderGuard && !promotionTransport && !priorRequest?.promotionGuard
         && (!priorRequest?.sallaOrderGuard || !!input.sallaOrderGuard)
         && !input.idempotencyKey.startsWith('sales_reply:') && !input.salesReplyGuard
+        && !input.idempotencyKey.startsWith('stock_watch:') && !input.stockWatchGuard
+        && !input.idempotencyKey.startsWith('sales_market:') && !input.marketBriefId
         && !input.idempotencyKey.startsWith('quotation_review:') && !input.quotationGuard && !priorRequest?.quotationGuard
         && !input.idempotencyKey.startsWith('onboarding_question:') && !input.onboardingGuard && !priorRequest?.onboardingGuard
         && !input.idempotencyKey.startsWith('coaching_question:') && !input.coachingGuard && !priorRequest?.coachingGuard
@@ -244,6 +260,20 @@ async function dispatchMerchantWhatsApp(input: SendMerchantWhatsAppInput): Promi
     if (!await canDispatchCoachingQuestion(input, config)) {
       await pool.execute("UPDATE whatsapp_message_deliveries SET status='failed',error_code='coaching_superseded',status_updated_at=NOW() WHERE merchant_id=? AND idempotency_key=? AND status='queued'", [input.merchantId, input.idempotencyKey]);
       return { accepted: false, duplicate: false, status: 'failed', errorCode: 'coaching_superseded' };
+    }
+  }
+  if (input.idempotencyKey.startsWith('sales_market:') || input.marketBriefId) {
+    const {canSendMarketBrief}=await import('../../ai/daily-market-brief');
+    if (!await canSendMarketBrief(input)) {
+      await pool.execute("UPDATE whatsapp_message_deliveries SET status='failed',error_code='market_brief_suppressed',status_updated_at=NOW() WHERE merchant_id=? AND idempotency_key=? AND status='queued'",[input.merchantId,input.idempotencyKey]);
+      return {accepted:false,duplicate:false,status:'failed',errorCode:'market_brief_suppressed'};
+    }
+  }
+  if (input.idempotencyKey.startsWith('stock_watch:') || input.stockWatchGuard) {
+    const { canDispatchStockWatch } = await import('../../ai/stock-watch');
+    if (!await canDispatchStockWatch(input)) {
+      await pool.execute("UPDATE whatsapp_message_deliveries SET status='failed',error_code='stock_watch_suppressed',status_updated_at=NOW() WHERE merchant_id=? AND idempotency_key=? AND status='queued'", [input.merchantId, input.idempotencyKey]);
+      return { accepted: false, duplicate: false, status: 'failed', errorCode: 'stock_watch_suppressed' };
     }
   }
   if (input.idempotencyKey.startsWith('appointment_reminder:') || input.appointmentReminderGuard) {

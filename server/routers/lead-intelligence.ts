@@ -176,7 +176,7 @@ export const leadIntelligenceRouter = router({
                 suggested_message_ar AS suggestedMessageAr,
                 target_customer_count AS targetCustomerCount,
                 target_percentage AS targetPercentage,
-                estimated_conversion_pct AS estimatedConversionPct,
+                NULL AS estimatedConversionPct,
                 occasion_code AS occasionCode, status,
                 created_at AS createdAt, updated_at AS updatedAt
            FROM merchant_campaign_proposals
@@ -238,7 +238,7 @@ export const leadIntelligenceRouter = router({
           suggestedMessageAr: String(p.suggestedMessageAr),
           targetCustomerCount: Number(p.targetCustomerCount || 0),
           targetPercentage: Number(p.targetPercentage || 0),
-          estimatedConversionPct: Number(p.estimatedConversionPct || 0),
+          estimatedConversionPct: null,
           occasionCode: p.occasionCode ? String(p.occasionCode) : null,
           status: String(p.status || 'proposed'),
           createdAt: p.createdAt,
@@ -281,7 +281,7 @@ export const leadIntelligenceRouter = router({
               suggested_message_ar AS suggestedMessageAr,
               target_customer_count AS targetCustomerCount,
               target_percentage AS targetPercentage,
-              estimated_conversion_pct AS estimatedConversionPct,
+              NULL AS estimatedConversionPct,
               occasion_code AS occasionCode, status,
               created_at AS createdAt, updated_at AS updatedAt
          FROM merchant_campaign_proposals

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { MarketBrief } from './MarketBrief';
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
@@ -119,6 +120,7 @@ export function PipelineWorkspace() {
       {Boolean((trpc as any)?.leadIntelligence?.overview?.useQuery) && (
         <LeadIntelligencePanel />
       )}
+      {merchant.data?.id && <MarketBrief key={merchant.data.id} merchantId={merchant.data.id}/>}
     </div>
   );
 }

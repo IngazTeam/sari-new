@@ -33,6 +33,9 @@ export interface LeadScoringInput {
   lastObjection?: string | null;
   customerTier?: string | null;
   lastSeenAt?: Date | string | null;
+  lastPaidOrderAt?: Date | string | null;
+  repurchaseDays?: number | null;
+  hasOpenOrder?: boolean;
   now?: Date;
   preferences?: Record<string, any> | null;
   painPoints?: string[] | null;
@@ -273,10 +276,12 @@ export function computeCustomerLeadMetrics(input: LeadScoringInput): ComputedLea
     leadScore >= 75 ? 'A' : leadScore >= 50 ? 'B' : leadScore >= 25 ? 'C' : 'D';
 
   let segmentTag: LeadSegmentTag = 'new_lead';
-  if (purchasingPower === 'vip' || (verifiedPurchases >= 3 && recencyScore >= 40)) {
-    segmentTag = 'vip_repeat';
-  } else if (lastSeenMs !== null && daysSinceLastSeen > 30) {
+  const lastOrder = toTimestampMs(input.lastPaidOrderAt);
+  const cycle = input.repurchaseDays;
+  if (verifiedPurchases > 0 && !input.hasOpenOrder && lastOrder !== null && cycle && cycle > 0 && nowMs - lastOrder > cycle * 86_400_000) {
     segmentTag = 'dormant_winback';
+  } else if (verifiedPurchases > 0 && (purchasingPower === 'vip' || (verifiedPurchases >= 3 && recencyScore >= 40))) {
+    segmentTag = 'vip_repeat';
   } else if (purchasingPower === 'budget' || Boolean(prefs.priceConscious) || input.lastObjection === 'price') {
     segmentTag = 'price_sensitive';
   } else if (verifiedPurchases >= 1 && recencyScore >= 40 && leadScore < 75) {
@@ -335,17 +340,19 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
     };
   }
 
-  const [profileRows] = await pool.execute(
+  const readProfiles = async (afterId: number) => {
+    const [profileRows] = await pool.execute(
     `SELECT id, customer_phone, preferences, pain_points, purchase_history,
             total_spent, total_conversations, sentiment_avg, customer_tier,
             last_objection, verified_purchase_count, last_seen_at
        FROM customer_profiles
-      WHERE merchant_id = ?
-      ORDER BY last_seen_at DESC
+      WHERE merchant_id = ? AND id > ?
+      ORDER BY id
       LIMIT 1000`,
-    [merchantId],
-  );
-  const profiles = Array.isArray(profileRows) ? (profileRows as any[]) : [];
+      [merchantId, afterId]);
+    return Array.isArray(profileRows) ? profileRows as any[] : [];
+  };
+  let profiles = await readProfiles(0);
   if (profiles.length === 0) {
     return {
       merchantId,
@@ -390,11 +397,40 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
   const [orderRows] = await pool.execute(
     `SELECT customerPhone, COUNT(*) AS orderCount, COALESCE(SUM(totalAmount), 0) AS sumAmount
        FROM orders
-      WHERE merchantId = ? AND (payment_status = 'paid' OR status IN ('paid','processing','shipped','delivered'))
+      WHERE merchantId = ? AND payment_status = 'paid' AND status <> 'cancelled' AND createdAt <= ?
       GROUP BY customerPhone`,
-    [merchantId],
+    [merchantId, now],
   );
   const orderStats = new Map<string, { count: number; totalMajor: number }>();
+  const [openRows]=await pool.execute(`SELECT DISTINCT o.customerPhone FROM orders o WHERE o.merchantId=? AND o.createdAt<=? AND
+    ((o.status IN ('pending','processing','shipped') AND o.payment_status='unpaid') OR EXISTS (
+      SELECT 1 FROM order_payments pay JOIN payment_refunds r ON r.payment_id=pay.id AND r.merchant_id=pay.merchant_id
+      WHERE pay.order_id=o.id AND pay.merchant_id=o.merchantId AND r.status='pending'))`,[merchantId,now]);
+  const openOrders=new Set((openRows as {customerPhone:string}[]).map(r => normalizeCampaignPhone(r.customerPhone) || r.customerPhone));
+  // Count purchase days for the same product. A gift or unrelated SKU does not establish a personal refill cycle.
+  const [refillRows] = await pool.execute<any[]>(`WITH purchased AS (
+    SELECT TRIM(LEADING '+' FROM o.customerPhone) AS phone, p.id, p.category,
+      MAX(o.createdAt) AS last_order, COUNT(DISTINCT DATE(o.createdAt)) AS days_bought,
+      DATEDIFF(MAX(o.createdAt),MIN(o.createdAt)) AS span_days
+    FROM orders o JOIN JSON_TABLE(IF(JSON_VALID(o.items),o.items,JSON_ARRAY()), '$[*]'
+      COLUMNS(product_id INT PATH '$.productId' NULL ON ERROR)) item
+    JOIN products p ON p.id=item.product_id AND p.merchantId=o.merchantId
+    WHERE o.merchantId=? AND o.payment_status='paid' AND o.status<>'cancelled' AND o.isGift=0 AND o.createdAt<=?
+      AND NOT EXISTS (SELECT 1 FROM order_payments pay JOIN payment_refunds r ON r.payment_id=pay.id AND r.merchant_id=pay.merchant_id
+        WHERE pay.order_id=o.id AND pay.merchant_id=o.merchantId AND r.status IN ('pending','completed'))
+    GROUP BY TRIM(LEADING '+' FROM o.customerPhone),p.id,p.category
+  ) SELECT phone,last_order, CASE WHEN days_bought>=3 THEN CEIL(span_days/(days_bought-1))
+    WHEN category=JSON_UNQUOTE(JSON_EXTRACT(s.sector_detail,'$.replenishment.category'))
+    THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(s.sector_detail,'$.replenishment.days')) AS UNSIGNED) END AS cycle_days
+    FROM purchased LEFT JOIN ai_sales_sector_settings s ON s.merchant_id=?
+    HAVING cycle_days BETWEEN 1 AND 1095`,[merchantId,now,merchantId]);
+  const refills = new Map<string,{last:Date; days:number; due:number}>();
+  for (const row of refillRows) {
+    const phone = normalizeCampaignPhone(row.phone) || row.phone;
+    const last = new Date(row.last_order), days = Number(row.cycle_days);
+    const due = last.getTime() + days * 86_400_000;
+    if (!refills.has(phone) || refills.get(phone)!.due > due) refills.set(phone,{last,days,due});
+  }
   for (const row of Array.isArray(orderRows) ? (orderRows as any[]) : []) {
     const rawPhone = String(row.customerPhone || '');
     const key = normalizeCampaignPhone(rawPhone) || rawPhone;
@@ -433,7 +469,15 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
   const segmentCounts: Record<string, number> = {};
   const delaySamples: number[] = [];
 
-  for (const row of profiles) {
+  async function* allProfiles() {
+    while (profiles.length) {
+      yield* profiles;
+      if (profiles.length < 1000) break;
+      profiles = await readProfiles(Number(profiles[profiles.length - 1].id));
+    }
+  }
+  let totalScored = 0;
+  for await (const row of allProfiles()) {
     const phone = String(row.customer_phone || '');
     const digitsOnly = phone.replace(/\D/g, '');
     const canonicalPhone = normalizeCampaignPhone(phone) || phone;
@@ -455,6 +499,8 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
       lastObjection: row.last_objection,
       customerTier: row.customer_tier,
       lastSeenAt: row.last_seen_at,
+      lastPaidOrderAt: refills.get(canonicalPhone)?.last,
+      repurchaseDays: refills.get(canonicalPhone)?.days, hasOpenOrder: openOrders.has(canonicalPhone),
       now,
       preferences: safeJsonParse(row.preferences, {}),
       painPoints: safeJsonParse(row.pain_points, []),
@@ -466,6 +512,7 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
     });
 
     gradeCounts[metrics.leadGrade] += 1;
+    totalScored++;
     segmentCounts[metrics.segmentTag] = (segmentCounts[metrics.segmentTag] || 0) + 1;
     if (metrics.avgResponseDelaySec !== null && !isOptedOut) {
       delaySamples.push(metrics.avgResponseDelaySec);
@@ -511,7 +558,7 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
 
   return {
     merchantId,
-    totalScored: profiles.length,
+    totalScored,
     gradeCounts,
     segmentCounts,
     avgResponseDelaySec,
@@ -659,7 +706,6 @@ interface SegmentProposalSpec {
   rationaleAr: string;
   suggestedOfferAr: string;
   suggestedMessageAr: string;
-  estimatedConversionPct: number;
 }
 
 const SEGMENT_SPECS: SegmentProposalSpec[] = [
@@ -671,8 +717,7 @@ const SEGMENT_SPECS: SegmentProposalSpec[] = [
     titleEn: 'Hot Ready-to-Buy Closing Offer',
     rationaleAr: 'عملاء تفاعلوا حديثاً وبمعدل استجابة سريع ومؤشرات اهتمام عالية.',
     suggestedOfferAr: 'أولوية تجهيز وشحن مجاني أو هدية فورية عند تأكيد الطلب اليوم',
-    suggestedMessageAr: 'أهلاً بك! المنتج الذي استفسرت عنه متاح الآن ويمكننا تثبيت أولوية التجهيز لك اليوم مع ميزة إضافية خاصة. هل نكمل الخطوة الآن؟',
-    estimatedConversionPct: 32,
+    suggestedMessageAr: 'هل ما زلت تبحث عن الخيار الذي ناقشناه؟ أقدر أراجع لك التوفر وموعد التجهيز الحالي.',
   },
   {
     proposalKey: 'segment_price_sensitive',
@@ -681,9 +726,8 @@ const SEGMENT_SPECS: SegmentProposalSpec[] = [
     titleAr: 'عرض القيمة والباقة الموفرة للعملاء المهتمين بالسعر',
     titleEn: 'Value Bundle for Price-Sensitive Leads',
     rationaleAr: 'شريحة أبدت حساسية للسعر في محادثاتها؛ تقديم باقة قيمة أو خصم متدرج يعالج الاعتراض بلطف.',
-    suggestedOfferAr: 'باقة توفير ذكية أو كود خصم ترحيبي بنسبة مدروسة (10%)',
-    suggestedMessageAr: 'أهلاً بك! بناءً على اهتمامك السابق وفرنا خياراً اقتصادياً أوفر لنفس الجودة العالية. تحب أرسل لك تفاصيل الباقة الموفرة؟',
-    estimatedConversionPct: 18,
+    suggestedOfferAr: 'قارن سعر خيار أساسي أو باقة متاحة بسقف العميل، واعتمد أي خصم بعد فحص الهامش.',
+    suggestedMessageAr: 'تحب أراجع لك خيارًا يناسب الميزانية التي ناقشناها؟',
   },
   {
     proposalKey: 'segment_post_purchase_upsell',
@@ -693,8 +737,7 @@ const SEGMENT_SPECS: SegmentProposalSpec[] = [
     titleEn: 'Post-Purchase Care & Upsell',
     rationaleAr: 'عملاء لديهم مشتريات موثقة مؤخراً؛ الاطمئنان على تجربتهم يفتح باب الترقية أو الشراء التكميلي برضا تام.',
     suggestedOfferAr: 'استبيان رضا سريع + خصم مخصص للمنتج المكمل أو الزيارة القادمة',
-    suggestedMessageAr: 'أهلاً بك! نتمنى أن تكون تجربتك مع طلبك الأخير ممتازة. إذا حاب تشاركنا رأيك أو تطلع على الإضافة المكملة بسعر خاص لعملائنا، نحن بالخدمة دائماً.',
-    estimatedConversionPct: 24,
+    suggestedMessageAr: 'كيف كانت تجربتك مع طلبك الأخير؟ إذا احتجت إضافة تكمله أقدر أراجع لك الخيارات.',
   },
   {
     proposalKey: 'segment_dormant_winback',
@@ -702,10 +745,9 @@ const SEGMENT_SPECS: SegmentProposalSpec[] = [
     segmentTag: 'dormant_winback',
     titleAr: 'حملة إعادة تنشيط دافئة ومحترمة للعملاء الهادئين',
     titleEn: 'Respectful Win-Back Check-In',
-    rationaleAr: 'عملاء لم يتفاعلوا منذ أكثر من 30 يوماً؛ رسالة هادئة بدون إلحاح تحافظ على العلاقة وتستعيد المهتمين فقط.',
+    rationaleAr: 'مشترون تجاوزوا دورة إعادة الشراء المقدّرة من فواصل طلباتهم المدفوعة، بعد استبعاد الطلب المفتوح.',
     suggestedOfferAr: 'تحديث لطيف بالمنتجات الجديدة مع خيار إيقاف الرسائل بسهولة',
     suggestedMessageAr: 'أهلاً بك من جديد! أردنا مشاركتك أبرز ما وصلنا حديثاً مما قد يناسب اهتماماتك السابقة — وإذا لم يعد الوقت مناسباً الآن يسعدنا دوماً احترام رغبتك.',
-    estimatedConversionPct: 11,
   },
   {
     proposalKey: 'segment_vip_repeat',
@@ -715,8 +757,7 @@ const SEGMENT_SPECS: SegmentProposalSpec[] = [
     titleEn: 'VIP Early Access Campaign',
     rationaleAr: 'أعلى شريحة قدرة شرائية وتكرار شراء؛ التميز والخدمة الفاخرة ترفع الولاء أكثر من الخصومات المباشرة.',
     suggestedOfferAr: 'وصول مبكر للإصدارات الجديدة + خدمة أولوية مخصصة لعملاء VIP',
-    suggestedMessageAr: 'أهلاً بك بين نخبة عملائنا! خصصنا لك أولوية الاطلاع المبكر على أحدث إضافاتنا قبل الإطلاق العام. هل ترغب باستعراضها؟',
-    estimatedConversionPct: 28,
+    suggestedMessageAr: 'تحب نراجع الإضافات المتاحة التي تناسب مشترياتك السابقة؟',
   },
 ];
 
@@ -732,6 +773,10 @@ export async function generateMerchantCampaignProposals(
     `SELECT segment_tag AS segmentTag, COUNT(*) AS cnt
        FROM customer_profiles
       WHERE merchant_id = ? AND segment_tag <> 'opted_out'
+        AND EXISTS (SELECT 1 FROM campaign_consent_state s WHERE s.merchant_id=customer_profiles.merchant_id
+          AND s.customer_phone=TRIM(LEADING '+' FROM customer_profiles.customer_phone) AND s.status='granted')
+        AND NOT EXISTS (SELECT 1 FROM campaign_consent_state s WHERE s.merchant_id=customer_profiles.merchant_id
+          AND s.customer_phone IN (customer_profiles.customer_phone,CONCAT('+',TRIM(LEADING '+' FROM customer_profiles.customer_phone)),TRIM(LEADING '+' FROM customer_profiles.customer_phone)) AND s.status='withdrawn')
       GROUP BY segment_tag`,
     [merchantId],
   );
@@ -769,13 +814,15 @@ export async function generateMerchantCampaignProposals(
     });
   }
 
-  const occasions = detectUpcomingOccasions(now);
+  const [markets]=await pool.execute<any[]>("SELECT JSON_UNQUOTE(JSON_EXTRACT(sector_detail,'$.market.country')) country FROM ai_sales_sector_settings WHERE merchant_id=?",[merchantId]);
+  const occasions = /^(?:السعودية|المملكة العربية السعودية|saudi arabia|ksa|sa)$/i.test(markets[0]?.country || '') ? detectUpcomingOccasions(now) : [];
   for (const occ of occasions) {
     const count = occ.preferredSegments.reduce(
       (sum, seg) => sum + (segmentCounts.get(seg) || 0),
       0,
     );
-    const effectiveCount = count > 0 ? count : totalEligible;
+    if (!count) continue;
+    const effectiveCount = count;
     const primarySeg = occ.preferredSegments.find((s) => (segmentCounts.get(s) || 0) > 0) || 'hot_ready_to_buy';
     proposalsToUpsert.push({
       proposalKey: `occasion_${occ.code}`,
@@ -788,7 +835,6 @@ export async function generateMerchantCampaignProposals(
       suggestedMessageAr: occ.messageAr,
       targetCount: effectiveCount,
       targetPct: Math.min(100, Math.max(1, Math.round((effectiveCount / totalEligible) * 100))),
-      estimatedConversionPct: 22,
       occasionCode: occ.code,
     });
   }
@@ -801,17 +847,17 @@ export async function generateMerchantCampaignProposals(
          target_customer_count, target_percentage, estimated_conversion_pct, occasion_code
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
-         proposal_type = VALUES(proposal_type),
-         segment_tag = VALUES(segment_tag),
-         title_ar = VALUES(title_ar),
-         title_en = VALUES(title_en),
-         rationale_ar = VALUES(rationale_ar),
-         suggested_offer_ar = VALUES(suggested_offer_ar),
-         suggested_message_ar = VALUES(suggested_message_ar),
-         target_customer_count = VALUES(target_customer_count),
-         target_percentage = VALUES(target_percentage),
-         estimated_conversion_pct = VALUES(estimated_conversion_pct),
-         occasion_code = VALUES(occasion_code)`,
+         proposal_type = IF(status = 'proposed', VALUES(proposal_type), proposal_type),
+         segment_tag = IF(status = 'proposed', VALUES(segment_tag), segment_tag),
+         title_ar = IF(status = 'proposed', VALUES(title_ar), title_ar),
+         title_en = IF(status = 'proposed', VALUES(title_en), title_en),
+         rationale_ar = IF(status = 'proposed', VALUES(rationale_ar), rationale_ar),
+         suggested_offer_ar = IF(status = 'proposed', VALUES(suggested_offer_ar), suggested_offer_ar),
+         suggested_message_ar = IF(status = 'proposed', VALUES(suggested_message_ar), suggested_message_ar),
+         target_customer_count = IF(status = 'proposed', VALUES(target_customer_count), target_customer_count),
+         target_percentage = IF(status = 'proposed', VALUES(target_percentage), target_percentage),
+         estimated_conversion_pct = IF(status = 'proposed', VALUES(estimated_conversion_pct), estimated_conversion_pct),
+         occasion_code = IF(status = 'proposed', VALUES(occasion_code), occasion_code)`,
       [
         merchantId,
         p.proposalKey,
@@ -824,7 +870,7 @@ export async function generateMerchantCampaignProposals(
         p.suggestedMessageAr,
         p.targetCount,
         p.targetPct,
-        p.estimatedConversionPct,
+        null,
         p.occasionCode,
       ],
     );

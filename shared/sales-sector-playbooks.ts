@@ -13,6 +13,23 @@ export const salesSectorPlaybookSchema = z.object({
   boundaries: z.array(z.string().min(1).max(360)).min(1).max(8),
 }).strict();
 export type SalesSectorPlaybook = z.infer<typeof salesSectorPlaybookSchema>;
+export const publicMarketTerm = z.string().trim().min(1).max(100).regex(new RegExp("^[\\p{L}\\p{M}][\\p{L}\\p{M} \\-،&'’]*$", 'u'));
+export const merchantSectorDetail = z.object({
+  activity: z.string().trim().min(1).max(100),
+  question: z.string().trim().min(1).max(200),
+  replenishment: z.object({ category: z.string().trim().min(1).max(100), days: z.number().int().min(1).max(1095) }).strict().optional(),
+  market: z.object({ city:publicMarketTerm.max(64), country:publicMarketTerm.max(64) }).strict().optional(),
+}).strict().refine(v=>!v.market || publicMarketTerm.safeParse(v.activity).success, 'Market research requires a public activity name');
+export type MerchantSectorDetail = z.infer<typeof merchantSectorDetail>;
+export const salesVoiceDialect = z.enum(['ksa','gulf','egypt','shami','msa']);
+export function tenantSalesGuide(id: string, detail: unknown) {
+  const playbook = getSalesSectorPlaybook(id);
+  if (detail == null) return { playbook, detail: null };
+  const saved = merchantSectorDetail.parse(typeof detail === 'string' ? JSON.parse(detail) : detail);
+  playbook.qualification.unshift({ field: 'merchant_activity', question: saved.question });
+  playbook.recommendation.unshift('اربط الترشيح بالاحتياج الموثّق في نشاط التاجر ' + saved.activity + ' وبالخيارات المتاحة في كتالوجه.');
+  return { playbook: salesSectorPlaybookSchema.parse(playbook), detail: saved };
+}
 const sharedBoundaries = ['هذه إرشادات حوار، وليست حقائق عن النشاط أو تفويضاً لتنفيذ طلب أو خصم أو حجز.',
   'لا تعِد بنتيجة أو سعر أو توفر أو مهلة إلا بمصدر حالي معتمد. قرار العميل ورفضه يسبقان أهداف البيع.'];
 

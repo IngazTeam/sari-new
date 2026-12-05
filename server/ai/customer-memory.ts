@@ -113,6 +113,7 @@ export async function captureDirectCustomerMemory(input: CheckoutIdentity): Prom
     const fields = command.field === 'all' ? memoryFields : [command.field];
     for (const field of fields) await writeFact(connection, profile.id, input.merchantId, { field, value: null, kind: 'explicit', message, deleted: true });
     // Erase values, including legacy aliases/summaries. Tombstones retain only provenance and replay barriers.
+    await connection.execute('DELETE FROM sales_opportunity_reviews WHERE merchant_id=? AND profile_id=? AND source_message_id<=?', [input.merchantId,profile.id,watermark]);
     await connection.execute(`UPDATE customer_profiles SET preferences=NULL, pain_points=NULL, last_objection=NULL, nickname=NULL,
       child_name=NULL, display_name=NULL, sentiment_avg='neutral', memory_version=memory_version+1,
       memory_forget_before_message_id=? WHERE id=? AND merchant_id=?`, [watermark, profile.id, input.merchantId]);

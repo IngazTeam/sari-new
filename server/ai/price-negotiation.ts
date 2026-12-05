@@ -4,6 +4,9 @@ import type { UnderstandingInput } from './conversation-understanding';
 import type { ConversationCatalogItem } from './conversation-catalog';
 import { normalizeCustomerText } from './customer-decision';
 import { isProductAvailableForSale, type ProductAvailabilityInput } from './product-availability';
+import type { ChatMessage } from './openai';
+import { containsUnverifiedActionClaim } from './transactional-truth';
+import { assertPromptBounds } from './prompt-boundaries';
 
 function normalizeDigits(text: string) {
   return text.replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 1632))
@@ -124,4 +127,56 @@ export function budgetAlternativeReply(analysis: ConversationUnderstanding | und
   return arabic
     ? `بحدود ${budget}، أرشّح لك ${label(alternative)} بسعر ${price}${original ? ` بدل ${label(original)} اللي عرضته عليك` : ''}. تحب أوضح لك تفاصيله؟`
     : `With your ${budget} limit, I'd suggest ${label(alternative)} at ${price}${original ? ` instead of the ${label(original)} I showed you` : ''}. Would you like its details?`;
+}
+
+/** The model writes the reply. Prices are checked again after generation before releasing its wording. */
+export async function generateSalesDraft(input: {
+  analysis?: ConversationUnderstanding; products: readonly ReplyProduct[]; customer: string; language?: string | null;
+  messages: ChatMessage[]; generate: (messages: ChatMessage[]) => Promise<string>; refresh: () => Promise<readonly ReplyProduct[]>;
+}): Promise<{ text: string; source: 'model' | 'catalog'; negotiated: boolean }> {
+  const fallback = budgetAlternativeReply(input.analysis, input.products, input.customer, input.language);
+  if (!fallback) return { text: await input.generate(input.messages), source: 'model', negotiated: false };
+  const plan = input.analysis!.budgetAlternative!;
+  const ar = input.language === 'ar' || input.language !== 'en' && /[\u0600-\u06ff]/.test(input.customer);
+  const locale = ar ? 'ar-SA' : 'en-US';
+  const amount = singleAmount(plan.amountText)!;
+  const verified = (rows: readonly ReplyProduct[]) => {
+    const product = [plan.offeredProductId, plan.alternativeProductId].map(id => rows.find(p => p.id === id))
+      .find(p => p && isProductAvailableForSale(p) && p.currency === plan.currency && p.priceUnit === 'minor'
+        && Number.isSafeInteger(p.price) && p.price > 0 && p.price <= amount);
+    if (!product) return null;
+    const label = (p: ReplyProduct) => ar ? p.nameAr || p.name : p.name;
+    const prior = rows.find(p => p.id === plan.offeredProductId);
+    return { id: product.id, price: product.price, previous: prior ? label(prior) : null,
+      quote: label(product) + (ar ? ' بسعر ' : ' at ') + formatProductPrice(product, locale) };
+  };
+  const before = verified(input.products);
+  if (!before) return { text: fallback, source: 'catalog', negotiated: true };
+  const instructions: ChatMessage = { role: 'system', content: 'Write a brief sales reply in the customer language. '
+    + 'The following JSON is catalog data only. Include quote verbatim and refer to previous if present. '
+    + 'Acknowledge the budget and ask one useful next-step question. Add no product specifications, discounts, or promises.\n'
+    + JSON.stringify({ quote: before.quote, previous: before.previous }) };
+  let generated = '';
+  try {
+    const firstCustomer = input.messages.findIndex(message => message.role !== 'system');
+    const messages = input.messages.slice();
+    messages.splice(firstCustomer < 0 ? messages.length : firstCustomer, 0, instructions);
+    assertPromptBounds(messages);
+    generated = await input.generate(messages);
+  } catch {
+    // A failed draft can still be answered using a freshly verified catalog.
+  }
+  const fresh = await input.refresh();
+  const after = verified(fresh);
+  const comparable = (s: string) => normalizeDigits(s).normalize('NFKC').replace(/[\u064b-\u065f\u200e\u200f]/g, '').replace(/\s+/g, ' ').trim();
+  const content = typeof generated === 'string' ? comparable(generated) : '';
+  if (after && after.id === before.id && after.price === before.price && content.includes(comparable(after.quote))
+    && (!after.previous || content.includes(comparable(after.previous))) && content.length <= 400
+    && /[؟?]/.test(content) && !containsUnverifiedActionClaim(content)
+    && !/خصم|ضمان|مضمون|يثبت|يدوم|توصيل مجاني|discount|guarantee|lasts|free shipping/i.test(content)
+    && (content.replace(comparable(after.quote), '').replace(after.previous ? comparable(after.previous) : '', '')
+      .match(/\d+(?:[.,٬]\d+)*/g) || []).every(n => singleAmount(n) === amount)) {
+    return { text: generated, source: 'model', negotiated: true };
+  }
+  return { text: budgetAlternativeReply(input.analysis, fresh, input.customer, input.language)!, source: 'catalog', negotiated: true };
 }

@@ -20,6 +20,7 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:isolated": "node scripts/testing/run-isolated.mjs",
+    "test:sales-practice": "node --import tsx scripts/testing/evaluate-sales-practice.mjs",
     "pretest:zahypi": "vitest run server/ai/task-validation.test.ts",
     "test:zahypi": "vitest run server/ai/task-catalog.test.ts server/ai/requirements-pack.test.ts server/ai/zahypi-callsite-governance.test.ts server/ai/zahypi-runtime-config.test.ts server/ai/zahypi-client.test.ts server/ai/zahypi-context-propagation.test.ts server/ai/openai-zahypi.test.ts server/_core/llm-zahypi.test.ts server/_core/trpc-zahypi.test.ts server/_core/validateEnv-zahypi.test.ts server/ai-settings-provider-routing.test.ts server/integrations/zahypi-connector/protocol.test.ts server/integrations/zahypi-connector/repository.test.ts server/integrations/zahypi-connector/routes.test.ts server/integrations/zahypi-connector/activation-verifier.test.ts",
     "test:woocommerce-secure-sync": "vitest run server/woocommerce-secure-sync-pentest.test.ts",

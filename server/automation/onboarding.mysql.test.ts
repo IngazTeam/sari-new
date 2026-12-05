@@ -1,4 +1,10 @@
 import { ensureGroupTestSchema } from "../tests/helpers/group-schema";
+import {captureMerchantVoiceTranscript} from './merchant-voice-proof';
+import {updateSalesSectorSettings} from '../ai/sales-sector-settings';
+import {synthesizeSaudiVoiceReply} from '../ai/voice-tts';
+import {getOrCreatePrivateReplyAudio} from '../storage';
+vi.mock('../ai/voice-tts',()=>({synthesizeSaudiVoiceReply:vi.fn()}));
+vi.mock('../storage', async real=>({...await real<typeof import('../storage')>(),getOrCreatePrivateReplyAudio:vi.fn()}));
 import { randomUUID } from "node:crypto";
 import {
   beforeAll,
@@ -95,7 +101,8 @@ describe.skipIf(!process.env.DATABASE_URL)(
     async function inbound(
       text = "نبيع كتبًا ونعقد دورات تدريبية",
       quote?: string,
-      sender = author
+      sender = author,
+      audioUrl?:string
     ) {
       const payload = {
         typeWebhook: "incomingMessageReceived",
@@ -103,7 +110,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
         idMessage: randomUUID(),
         timestamp: Math.floor(Date.now() / 1000),
         senderData: { sender: sender + "@c.us", chatId: sender + "@c.us" },
-        messageData: quote
+        messageData: audioUrl ? {typeMessage:'voiceMessage',downloadUrl:audioUrl,quotedMessage:{stanzaId:quote}} : quote
           ? {
               typeMessage: "quotedMessage",
               extendedTextMessageData: { text, stanzaId: quote },
@@ -183,6 +190,28 @@ describe.skipIf(!process.env.DATABASE_URL)(
       );
       return { s, quote: d.provider_message_id };
     }
+    it('delivers a selected-dialect question, accepts the quoted voice answer, and preserves verified knowledge after media redaction',async()=>{
+      vi.stubEnv('SARI_GEMINI_TTS_MODEL','gemini-fixture');vi.stubEnv('SARI_PRIVATE_VOICE_BUCKET','fixture-private');
+      try {
+        await updateSalesSectorSettings({merchantId:owner.merchantId,actorUserId:owner.userId,expectedRevision:0,playbookId:'general',voiceDialect:'ksa'});
+        vi.mocked(synthesizeSaudiVoiceReply).mockResolvedValue({buffer:Buffer.from('fixture'),contentType:'audio/ogg',fileName:'voice-reply.ogg'});
+        vi.mocked(getOrCreatePrivateReplyAudio).mockImplementation(async(_key,generate)=>await generate()?'https://example.test/voice.ogg':null);
+        const {quote}=await start(),url='https://example.test/incoming.ogg',text='نبيع الكتب ونقدم استشارات';
+        expect(mocks.send.mock.calls[0][1]).toMatchObject({kind:'audio',mediaUrl:'https://example.test/voice.ogg'});
+        const event=await inbound(text,quote,author,url);
+        await expect(event.read()).rejects.toThrow();
+        await event.within(()=>captureMerchantVoiceTranscript(owner.merchantId,url,Buffer.from('fixture recording'),text));
+        const ctx=await event.read();
+        expect(ctx.input.canAnswer).toBe(true);expect(ctx.source.voiceDigest).toMatch(/^[a-f0-9]{64}$/);
+        await event.within(()=>commitOnboarding(ctx,decision(ctx)));
+        expect((await answers()).businessType).toBe('both');
+        await query("UPDATE whatsapp_inbound_jobs SET status='completed',updated_at=UTC_TIMESTAMP()-INTERVAL 40 DAY WHERE id=?",[event.execution.id]);
+        await purgeCompletedInboundPayloads(100);
+        expect((await answers()).businessType).toBe('both');
+        await query("UPDATE whatsapp_inbound_jobs SET merchant_voice_proof=JSON_SET(merchant_voice_proof,'$.text','مختلف') WHERE id=?",[event.execution.id]);
+        expect((await answers()).businessType).toBeUndefined();
+      } finally {vi.unstubAllEnvs();}
+    });
     async function apply(
       text: string,
       intent: OnboardingDecision["intent"] = "update",

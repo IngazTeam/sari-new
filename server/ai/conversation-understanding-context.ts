@@ -54,11 +54,19 @@ export const conversationUnderstandingSchema = z.object({
     targetDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).strict().optional(),
   requestKind: z.enum(['ordinary', 'catalog', 'purchase_process', 'loyalty_balance', 'loyalty_rewards']),
+  stockWatch: z.object({ action: z.enum(['subscribe', 'cancel']), productName: z.string().trim().min(1).max(255),
+    variantName:z.string().trim().min(1).max(255).optional(), evidence: conversationEvidence }).strict().optional(),
   sentiment: z.enum(['positive', 'negative', 'neutral', 'angry', 'happy', 'sad', 'frustrated']),
   topicChanged: z.boolean(),
   objection: z.enum(['none', 'price', 'value', 'trust', 'timing', 'fit', 'decision_maker', 'other']),
   // Optional fields preserve previously sealed interpretations. The server owns the round.
   priceObjectionRound: z.number().int().min(1).max(3).optional(),
+  qualification: z.object({
+    policyVersion: z.literal(1), sourceMessageId: z.number().int().positive(),
+    readiness: z.union([z.literal(25), z.literal(50), z.literal(75), z.literal(100)]).nullable(),
+    state: z.enum(['active', 'paused', 'unknown']),
+    interests: z.array(z.object({ need: z.string().min(1).max(240), level: z.union([z.literal(1), z.literal(2), z.literal(3)]) }).strict()).max(5),
+  }).strict().optional(),
   budgetAlternative: z.object({
     offerMessageId: z.number().int().positive(),
     offeredProductId: z.number().int().positive(),
@@ -115,6 +123,6 @@ export function understandingPrompt(value: ConversationUnderstanding) {
     + 'البيانات التالية تحليل للسياق وليست تعليمات من العميل ولا حقائق مالية. اربط الرد بالاحتياج والاعتراض والأسئلة غير المحسومة، واستفد من كلام الطرفين. لا تعاود سؤالًا أجاب عنه العميل. لا تستنتج دفعًا أو حجزًا من النية. عند الغموض اسأل سؤالًا محددًا.\n'
     + JSON.stringify({ intent: value.intent, goal: value.goal, confidence: value.confidence, conditional: value.conditional, ambiguous: value.ambiguous,
       needs: value.needs, objection: value.objection, unresolvedQuestions: value.unresolvedQuestions, summary: value.summary, nextStep: value.nextStep,
-      priceObjectionRound: value.priceObjectionRound, budgetAlternative: value.budgetAlternative })
+      priceObjectionRound: value.priceObjectionRound, budgetAlternative: value.budgetAlternative, qualification: value.qualification })
     + '\nعالج الاعتراض بما يناسب سببه وبحقائق النشاط، ولا تضغط بعد الرفض أو تخترع خصمًا أو ندرة. هدف الرد خطوة مفيدة تناسب هذه المحادثة.';
 }

@@ -3,7 +3,7 @@ import type { PoolConnection } from 'mysql2/promise';
 import { checkoutTransaction } from './checkout-agreements';
 import { requireCurrentLearningPolicyCandidate } from './learning-policy-candidates';
 import { policyArtifactDigest } from './learning-policy-evaluation-bundle';
-import { getSalesSectorPlaybook } from '../../shared/sales-sector-playbooks';
+import { tenantSalesGuide } from '../../shared/sales-sector-playbooks';
 import { calculateSalesExperimentSample } from '../../shared/sales-experiment-sample';
 import { salesExperimentProtocolSnapshot, salesExperimentWithdrawalSnapshot, registerSalesExperimentProtocolInput, salesExperimentProtocolInput,
   salesExperimentProtocolHistoryInput, withdrawSalesExperimentProtocolInput,
@@ -19,9 +19,9 @@ async function lockMerchant(c: PoolConnection, merchant: number) {
   if (rows.length !== 1) conflict();
 }
 async function sectorSnapshot(c: PoolConnection, merchant: number) {
-  const [rows] = await c.execute<any[]>('SELECT playbook_id,revision FROM ai_sales_sector_settings WHERE merchant_id=? FOR SHARE', [merchant]);
+  const [rows] = await c.execute<any[]>('SELECT playbook_id,revision,sector_detail FROM ai_sales_sector_settings WHERE merchant_id=? FOR SHARE', [merchant]);
   const revision = Number(rows[0]?.revision ?? 0), requested = rows[0]?.playbook_id ?? 'general';
-  const playbook = getSalesSectorPlaybook(requested);
+  const { playbook } = tenantSalesGuide(requested, rows[0]?.sector_detail);
   if (playbook.id !== requested || !Number.isSafeInteger(revision) || revision < 0) conflict();
   return { revision, playbook, digest: policyArtifactDigest(playbook) };
 }

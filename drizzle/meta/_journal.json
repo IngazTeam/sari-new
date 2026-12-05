@@ -1520,6 +1520,48 @@
       "when": 1795392000150,
       "tag": "0216_test_reply_catalog_source",
       "breakpoints": true
+    },
+    {
+      "idx": 217,
+      "version": "5",
+      "when": 1795392000151,
+      "tag": "0217_merchant_sector_detail",
+      "breakpoints": true
+    },
+    {
+      "idx": 218,
+      "version": "5",
+      "when": 1795392000152,
+      "tag": "0218_sales_stock_watch",
+      "breakpoints": true
+    },
+    {
+      "idx": 219,
+      "version": "5",
+      "when": 1795392000153,
+      "tag": "0219_sales_market_briefs",
+      "breakpoints": true
+    },
+    {
+      "idx": 220,
+      "version": "5",
+      "when": 1795392000154,
+      "tag": "0220_sales_merchant_voice",
+      "breakpoints": true
+    },
+    {
+      "idx": 221,
+      "version": "5",
+      "when": 1795392000155,
+      "tag": "0221_sales_gift_allocations",
+      "breakpoints": true
+    },
+    {
+      "idx": 222,
+      "version": "5",
+      "when": 1795392000156,
+      "tag": "0222_lead_opportunity_reviews",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,7 @@
 import type { Pool, PoolConnection } from "mysql2/promise";
 import { drizzle } from "drizzle-orm/mysql2";
 import { getPool } from "../db/connection";
+import { verifiedMerchantVoice } from './merchant-voice-proof';
 import { assertRuntimeSchema } from "../db/schema-readiness";
 import { checkoutTransaction } from "../ai/checkout-agreements";
 import { quotedEscalationMessageId } from "../ai/escalation-relay";
@@ -89,7 +90,7 @@ export async function readVerifiedOnboardingAnswers(
   if (!db) throw Error("Onboarding storage unavailable");
   const rows = await onboardingRows(
     db,
-    `SELECT a.*,e.source_json,e.source_digest,e.basis_hash,e.decision_json,j.payload_json,j.event_key AS inbound_event,j.instance_id AS inbound_instance
+    `SELECT a.*,e.source_json,e.source_digest,e.basis_hash,e.decision_json,j.payload_json,j.merchant_voice_proof,j.event_key AS inbound_event,j.instance_id AS inbound_instance
     FROM merchant_onboarding_answers a JOIN merchant_onboarding_events e ON e.merchant_id=a.merchant_id AND e.event_key=a.verified_event_key
     JOIN whatsapp_inbound_jobs j ON j.id=CAST(JSON_UNQUOTE(JSON_EXTRACT(e.source_json,'$.inboundId')) AS UNSIGNED) AND j.merchant_id=a.merchant_id
     WHERE a.merchant_id=? ORDER BY a.field_key`,
@@ -102,6 +103,7 @@ export async function readVerifiedOnboardingAnswers(
         d = onboardingDecisionSchema.parse(decode(row.decision_json)),
         payload = decode(row.payload_json);
       const { digest } = source;
+      const voice=source.voiceDigest ? verifiedMerchantVoice(row.merchant_voice_proof,payload,row.inbound_event) : null;
       const body = {
         merchantId: source.merchantId,
         inboundId: source.inboundId,
@@ -112,9 +114,10 @@ export async function readVerifiedOnboardingAnswers(
         ...(source.quotedMessageId
           ? { quotedMessageId: source.quotedMessageId }
           : {}),
+        ...(voice ? {voiceDigest:voice.digest} : {}),
       };
       const original =
-        payload?.messageData?.extendedTextMessageData?.text ??
+        voice?.text ?? payload?.messageData?.extendedTextMessageData?.text ??
         payload?.messageData?.textMessageData?.textMessage;
       const eventHash = onboardingHash([
         merchantId,
@@ -132,7 +135,7 @@ export async function readVerifiedOnboardingAnswers(
         !d.explicit ||
         d.ambiguous ||
         d.conditional ||
-        source.text !== original ||
+        source.text !== original || source.voiceDigest !== voice?.digest ||
         (quotedEscalationMessageId(payload) || undefined) !==
           source.quotedMessageId ||
         payload?.typeWebhook !== "incomingMessageReceived" ||
@@ -200,7 +203,7 @@ export async function readOnboardingContext(
     text,
     executor ? drizzle(executor) : undefined,
     !!executor,
-    quote
+    quote,true
   );
   const session = await onboardingSession(merchantId, db),
     answers = await readVerifiedOnboardingAnswers(merchantId, db);
@@ -222,7 +225,8 @@ export async function readOnboardingContext(
     receipt.idempotency_key === session.delivery_key &&
     session.recipient === source.authorPhone &&
     session.instance_id === source.instanceId &&
-    request.kind === "text" &&
+    (request.kind === "text" || request.kind==='audio' && typeof request.mediaUrl==='string'
+      && session.voice_url_digest===onboardingHash(request.mediaUrl)) &&
     request.text === session.prompt_text &&
     request.onboardingGuard?.version === session.version
   );
@@ -272,7 +276,7 @@ async function writeSession(
       : "completed";
   await db.execute(
     `INSERT INTO merchant_onboarding_sessions (merchant_id,version,status,field_key,instance_id,recipient,delivery_key,prompt_text)
-    VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE version=VALUES(version),status=VALUES(status),field_key=VALUES(field_key),instance_id=VALUES(instance_id),recipient=VALUES(recipient),delivery_key=VALUES(delivery_key),prompt_text=VALUES(prompt_text)`,
+    VALUES (?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE version=VALUES(version),status=VALUES(status),field_key=VALUES(field_key),instance_id=VALUES(instance_id),recipient=VALUES(recipient),delivery_key=VALUES(delivery_key),prompt_text=VALUES(prompt_text),voice_url_digest=NULL`,
     [
       merchantId,
       version,

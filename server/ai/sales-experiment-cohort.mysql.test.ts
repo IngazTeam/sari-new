@@ -217,14 +217,14 @@ describe.skipIf(!process.env.DATABASE_URL)('frozen sales cohort and authoritativ
     await query("INSERT INTO messages (conversationId,direction,messageType,content) VALUES (?,'outgoing','text','Not an incoming preview')", [own.conversationId]);
     await query("UPDATE conversations SET status='closed',human_takeover=1,deal_stage='paid' WHERE id=?", [own.conversationId]);
     await query('INSERT INTO conversations (merchantId,customerPhone) VALUES (?,?)', [owner.merchantId, '966500000299']);
-    const rows = await sources(); expect(rows.items).toHaveLength(1); expect(rows.items[0]).toMatchObject(latest); expect(rows.activationAllowed).toBe(false);
+    const rows = await sources(); expect(rows.items.map(row=>row.conversationId)).toEqual([own.conversationId,seed.evidenceConversationId]); expect(rows.items[0]).toMatchObject(latest); expect(rows.activationAllowed).toBe(false);
     const check = await inspectSelection(rows.items[0]); expect(check.reasons).toContain('inactive_conversation'); expect(check.reasons).toContain('human_takeover'); expect(check.reasons).toContain('excluded_deal_stage');
     expect(check).toMatchObject({ conversationId: own.conversationId, incomingMessageId: latest.incomingMessageId, messageDigest: rows.items[0].messageDigest, assignmentCreated: false });
     expect(await query('SELECT id FROM ai_interaction_jobs WHERE merchant_id=?', [owner.merchantId])).toHaveLength(0);
     expect(await query('SELECT id FROM messages WHERE conversationId=?', [own.conversationId])).toHaveLength(3);
   });
   it('pages conversation IDs without duplicates when new conversations arrive', async () => {
-    await freeze(); const original = []; for (let i = 0; i < 5; i++) original.push((await message('96650000020' + i)).conversationId);
+    await freeze(); const original = [seed.evidenceConversationId]; for (let i = 0; i < 5; i++) original.push((await message('96650000020' + i)).conversationId);
     const first = await sources({ limit: 2 }); await message('966500000299'); const second = await sources({ limit: 2, beforeId: first.nextBeforeId }); const third = await sources({ limit: 2, beforeId: second.nextBeforeId });
     expect([...first.items, ...second.items, ...third.items].map(row => row.conversationId)).toEqual(original.reverse()); expect(third.nextBeforeId).toBeNull();
   });
@@ -269,7 +269,7 @@ describe.skipIf(!process.env.DATABASE_URL)('frozen sales cohort and authoritativ
     await expect(sources(mode === 'digest' ? { cohortDigest: 'a'.repeat(64) } : {}, mode === 'merchant' ? other.merchantId : owner.merchantId)).rejects.toThrow();
   });
   it('returns a real empty page without treating failed reads as empty results', async () => {
-    await freeze(); expect((await sources()).items).toEqual([]);
+    await freeze(); expect((await sources({beforeId:seed.evidenceConversationId})).items).toEqual([]);
     const request = { protocolId: seed.protocol.protocolId, cohortDigest: (await get()).cohortDigest, search: '', limit: 10 };
     const pool = (await getPool())!, acquire = pool.getConnection.bind(pool);
     vi.spyOn(pool, 'getConnection').mockImplementationOnce(async () => { const c = await acquire(), execute = c.execute.bind(c); vi.spyOn(c, 'execute').mockImplementation((async (sql: any, values: any) => { if (String(sql).includes('FROM conversations c JOIN messages')) throw Error('Synthetic discovery failure'); return execute(sql, values); }) as any); return c; });

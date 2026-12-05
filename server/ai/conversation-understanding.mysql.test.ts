@@ -12,6 +12,7 @@ import {memoryUnderstandingFixture} from '../tests/helpers/memory-understanding-
 import { resolveContextualAgent } from './contextual-agent-routing';
 import { createHash } from 'node:crypto';
 import { budgetAlternativeReply } from './price-negotiation';
+import { leadQualificationHistory } from './lead-qualification-history';
 import { readReplyCatalog, searchRelevantProducts } from './sari-personality';
 
 describe.skipIf(!process.env.DATABASE_URL)('durable semantic interpretation and hostile context changes', () => {
@@ -47,6 +48,23 @@ describe.skipIf(!process.env.DATABASE_URL)('durable semantic interpretation and 
     expect(JSON.parse(mocks.model.mock.calls[0][0][1].content).messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'user']);
     expect((await understandConversation(input))?.analysis).toEqual(context?.analysis); expect(mocks.model).toHaveBeenCalledOnce();
     await withStoredUnderstanding((await getPool())!, input, async () => expect(semanticAction('نعم', ['confirm_offer'])).toBe(false));
+  });
+  it('returns a scored turn to the owner with its evidence and drops it after a memory reset',async()=>{
+    const profileId=Number((await q('INSERT INTO customer_profiles(merchant_id,customer_phone) VALUES(?,?)',[input.merchantId,input.customerPhone])).insertId);
+    const analysis=(await understandConversation(input))!.analysis;
+    const report=await leadQualificationHistory(input.merchantId,profileId);
+    expect(report.history).toHaveLength(1);
+    expect(report.history[0]).toMatchObject({score:analysis.qualification,conversationId:input.conversationId});
+    await expect(leadQualificationHistory(input.merchantId+1,profileId)).rejects.toThrow();
+    const {reviewLeadOpportunity}=await import('./lead-qualification-history');
+    const correction={profileId,conversationId:input.conversationId,sourceMessageId:input.incomingMessageId,opportunityName:'توريد المطعم',readiness:50 as const,expectedRevision:0};
+    await expect(reviewLeadOpportunity(input.merchantId+1,users[0],correction)).rejects.toThrow();
+    await reviewLeadOpportunity(input.merchantId,users[0],correction);
+    await expect(reviewLeadOpportunity(input.merchantId,users[0],correction)).rejects.toThrow();
+    expect((await leadQualificationHistory(input.merchantId,profileId)).history[0]).toMatchObject({score:analysis.qualification, review:{name:'توريد المطعم',readiness:50,revision:1}});
+    await q('UPDATE customer_profiles SET memory_forget_before_message_id=? WHERE id=?',[input.incomingMessageId,profileId]);
+    await expect(reviewLeadOpportunity(input.merchantId,users[0],{...correction,expectedRevision:1})).rejects.toThrow();
+    expect((await leadQualificationHistory(input.merchantId,profileId)).history).toEqual([]);
   });
   it('reserves concurrent interpretation once without holding SQL while waiting for AI', async () => {
     let release!: () => void, started!: () => void;

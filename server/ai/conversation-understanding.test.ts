@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('./openai', () => ({ callGPT4: vi.fn() }));
-import { validateUnderstanding, understandingMessages, type UnderstandingInput } from './conversation-understanding';
+import { validateUnderstanding, understandingMessages, salesReplyWhileUnavailable, type UnderstandingInput } from './conversation-understanding';
+
+it('keeps an unavailable sales turn actionable without confirming a transaction or asking for a supplied budget again', () => {
+  expect(salesReplyWhileUnavailable('غالي')).toContain('الميزانية');
+  expect(salesReplyWhileUnavailable('غالي، آخري ٣٠٠')).toContain('ضمن ميزانيتك');
+  expect(salesReplyWhileUnavailable('لا شكرًا')).toContain('شكرًا لوقتك');
+  expect(salesReplyWhileUnavailable('حجزت؟',true)).toContain('تأكيد');
+});
 import { withConversationUnderstanding, semanticAction, semanticQuoteMatches, semanticIdentityMatches, type ConversationUnderstanding } from './conversation-understanding-context';
 import { isShortAffirmation, isSalesRefusal, isExplicitPurchaseInstruction } from './customer-decision';
 import { detectIntent } from './session-context';
@@ -58,6 +65,15 @@ describe('a counteroffer is grounded in the customer ceiling and delivered offer
 });
 
 describe('semantic interpretation plumbing (synthetic model results, not model-quality evaluation)', () => {
+  it('recomputes a stable opportunity score from the interpreted turn, excluding ambiguous and declined leads', () => {
+    const source = input(), base = analysisFixture();
+    const score = (changes: object) => validateUnderstanding(JSON.stringify({ ...base, ...changes, qualification: { readiness: 100 } }), source).qualification!;
+    const first = score({ action: 'respond', needs: ['هدية'], ambiguous: false, conditional: false });
+    expect(first).toMatchObject({ readiness: 50, policyVersion: 1, sourceMessageId: source.currentMessageId });
+    expect(score({ action: 'respond', needs: ['هدية'], ambiguous: false, conditional: false })).toEqual(first);
+    expect(score({ ambiguous: true })).toMatchObject({ readiness: null, interests: [] });
+    expect(score({ intent: 'declined', action: 'respond', nextStep: 'respect_decline' })).toMatchObject({ readiness: null, state: 'paused' });
+  });
   it('includes both speakers, tenant catalog and exact current message identity', () => {
     const messages = understandingMessages(input());
     expect(JSON.parse(messages[1].content)).toEqual(input());

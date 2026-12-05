@@ -317,6 +317,20 @@ describe.skipIf(!process.env.DATABASE_URL)(
         ])
       ).toHaveLength(1);
     });
+    it('allocates the last physical gift once and releases its stock once on cancellation',async()=>{
+      await writes.addPoints(adjust);
+      const id=await reward(),product=(await q("INSERT INTO products(merchantId,name,price,price_unit,cost_price,stock) VALUES(?,'Fixture gift',1000,'minor',400,1)",[a.merchantId])).insertId;
+      await q('UPDATE loyalty_rewards SET product_id=? WHERE id=?',[product,id]);
+      await writes.redeemReward({customerPhone:phone,customerName:'Test',rewardId:id});
+      await expect(writes.redeemReward({customerPhone:phone,customerName:'Test',rewardId:id})).rejects.toThrow();
+      const [r]=await q('SELECT redemption_id,cost_minor,state FROM sales_gift_allocations WHERE merchant_id=?',[a.merchantId]);
+      expect(r).toMatchObject({cost_minor:400,state:'allocated'});
+      expect((await db.getCustomerPoints(a.merchantId,phone))?.totalPoints).toBe(50);
+      expect((await q('SELECT stock FROM products WHERE id=?',[product]))[0].stock).toBe(0);
+      await writes.updateRedemption({id:r.redemption_id,status:'cancelled'});
+      expect((await q('SELECT stock FROM products WHERE id=?',[product]))[0].stock).toBe(1);
+      expect((await q('SELECT state FROM sales_gift_allocations WHERE redemption_id=?',[r.redemption_id]))[0].state).toBe('released');
+    });
     it('prevents double spending under concurrent deductions', async () => {
       await writes.addPoints(adjust);
       const results = await Promise.allSettled([

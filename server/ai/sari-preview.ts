@@ -32,7 +32,9 @@ import { understandPreview } from "./conversation-understanding";
 import { withConversationUnderstanding } from "./conversation-understanding-context";
 import { filterProductsAvailableForSale } from "./product-availability";
 import { buildSalesTurnPolicy } from "./sales-turn-policy";
-import { budgetAlternativeReply, negotiationProductIds } from "./price-negotiation";
+import { generateSalesDraft, negotiationProductIds } from "./price-negotiation";
+import { unsupportedDurationReply } from "./product-duration";
+import { researchSalesProductEvidence,productEvidencePrompt,productReviewFacts } from './public-product-evidence';
 import { buildPreviewMessages } from "./preview-prompt";
 
 interface PreviewInput {
@@ -161,11 +163,10 @@ export async function previewSari(
           ...understanding.analysis.needs,
           ...understanding.analysis.unresolvedQuestions,
         ].join("\n");
-        const products = understanding.analysis.budgetAlternative
-          ? filterProductsAvailableForSale(await getProductsByMerchantId(input.merchantId, {
+        const refresh = async () => filterProductsAvailableForSale(await getProductsByMerchantId(input.merchantId, {
               ids: negotiationProductIds(understanding.analysis),
-            })).filter(product => product.merchantId === input.merchantId)
-          : await searchRelevantProducts(query, catalog);
+            })).filter(product => product.merchantId === input.merchantId);
+        const products = understanding.analysis.budgetAlternative ? await refresh() : await searchRelevantProducts(query, catalog);
         const context = await buildEnhancedContextPrompt({
           merchantId: input.merchantId,
           merchantName: merchant.businessName,
@@ -199,9 +200,10 @@ export async function previewSari(
                 personality?.maxResponseLength || 200
               ),
             });
+        const productReference=await researchSalesProductEvidence(input.merchantId,understanding.analysis,products,input.message);
         const messages = buildPreviewMessages({
           identity,
-          knowledge,
+          knowledge:knowledge+productEvidencePrompt(productReference),
           preferences: `\nMerchant preferences: ${bot?.customInstructions?.slice(0, 2000) || ""}\n${languages[bot?.language || "ar"]}\n`,
           policy: buildSalesTurnPolicy({
             intent: understanding.analysis.intent,
@@ -210,14 +212,15 @@ export async function previewSari(
           history,
           message: input.message,
         });
-        const catalogReply = budgetAlternativeReply(understanding.analysis, products, input.message, bot?.language);
-        const raw = catalogReply ?? await callGPT4(messages, {
+        const draft = await generateSalesDraft({ analysis: understanding.analysis, products, customer: input.message,
+          language: bot?.language, refresh, messages, generate: prompt => callGPT4(prompt, {
           merchantId: input.merchantId,
           userId: input.userId,
           taskType: "sari.reply",
           model: understanding.model,
           maxTokens: 1200,
-        });
+        }) });
+        const raw = draft.text;
         if (typeof raw !== "string" || !raw.trim() || raw.length > 5000)
           throw new Error("Invalid preview response");
         const response = sanitizeIdentity(
@@ -226,13 +229,14 @@ export async function previewSari(
           persona?.name
         );
         const guarded = containsUnverifiedActionClaim(response);
+        const unsupported = unsupportedDurationReply(response, input.message, productReviewFacts(products,productReference));
         return {
           response: guarded
             ? bot?.language === "en"
               ? "This is a simulation. No order, payment or handoff has been completed."
               : "هذه محاكاة فقط. لم يتم تنفيذ طلب أو دفعة مالية أو تحويل إلى الفريق."
-            : response,
-          source: guarded ? "guardrail" : catalogReply ? "catalog" : "model",
+            : unsupported ?? response,
+          source: guarded || unsupported ? "guardrail" : draft.source,
           historyMessageCount: history.length,
           historyTruncated: input.historyTruncated,
           ...(selectedPersona ? { persona: selectedPersona } : {}),

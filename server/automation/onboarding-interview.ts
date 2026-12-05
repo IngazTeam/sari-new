@@ -57,6 +57,10 @@ export async function handleOnboardingReply(
       response:
         "هذا السؤال لم يعد السؤال الحالي. لم أحفظ إجابة عليه؛ أجب عن آخر سؤال أو اطلب استئناف المقابلة.",
     };
+  if (context.source.voiceDigest && (['priceRange','shippingDuration','minimumOrder','warranty','serviceDuration','contactPhone','paymentMethods'].includes(context.session?.field_key)
+    || /[\d٠-٩۰-۹]/.test(message))) {
+    return {handled:true,response:`سمعت «${message.slice(0,240)}». للتأكد من الرقم أو الشرط، اكتب القيمة ووحدتها بالرد على نفس السؤال.`};
+  }
   // Failure is terminal for this routing attempt; never turn an uncertain answer into generic knowledge.
   const decision = await understandOnboarding(merchantId, context.input);
   return commitOnboarding(context, decision);

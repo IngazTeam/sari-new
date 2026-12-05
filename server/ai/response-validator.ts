@@ -23,6 +23,7 @@ import type { CustomerIntent } from './session-context';
 import { containsUnverifiedActionClaim } from './transactional-truth';
 import { UNVERIFIED_ACTION_FALLBACK } from './transactional-truth';
 import { isSalesRefusal } from './customer-decision';
+import { unsupportedDurationReply, type ProductDurationEvidence } from './product-duration';
 
 export function unverifiedDetailsFallback(customerMessage: string): string {
   return /[\u0600-\u06ff]/.test(customerMessage)
@@ -86,6 +87,7 @@ export type ValidationRule =
   | 'identity_leak'           // Bot mentioned "ساري"/"Sari" instead of merchant name
   | 'unverified_action'       // Bot claimed an order/booking/handoff without a persisted result
   | 'validation_unavailable'
+  | 'unsupported_specification'
   | 'too_long';               // Response exceeds reasonable WhatsApp length
 
 // ═══════════════════════════════════════════════════════════════
@@ -267,6 +269,7 @@ const VALIDATOR_MODEL = 'gpt-4o-mini';
  * @returns ValidationResult with pass/fail and optional corrected response
  */
 export async function validateResponse(params: {
+  productFacts?: readonly ProductDurationEvidence[];
   response: string;
   customerMessage: string;
   intent: CustomerIntent;
@@ -282,6 +285,9 @@ export async function validateResponse(params: {
     correctedResponse: refusalAcknowledgement(customerMessage), validationTimeMs: Date.now() - startTime,
   };
 
+  const unsupported = unsupportedDurationReply(response, customerMessage, params.productFacts);
+  if (unsupported) return { passed: false, correctedResponse: unsupported, validationTimeMs: Date.now() - startTime,
+    violations: [{ rule: 'unsupported_specification', severity: 'critical', description: 'Unverified product duration' }] };
   // ── Phase 1: Fast pre-check (0ms, no API) ──
   const fastViolations = fastPreCheck(response, customerMessage, lastBotMessage, confirmedActionId);
 
@@ -340,7 +346,7 @@ export async function validateResponse(params: {
   // ── Phase 2: GPT-4o-mini deep check ──
   // Only for non-trivial responses (greetings/short replies skip this)
   const trimmedResp = response.trim();
-  if (trimmedResp.length < 30 || (trimmedResp.length < 35 && /^(وعليكم السلام|أهلاً|حياك|مرحبا|تمام)/.test(trimmedResp))) {
+  if (/^(?:وعليكم السلام|أهلا[ً]?|أهلاً وسهلاً|حياك(?: الله)?|مرحبا[ً]?|تمام|العفو|شكرا[ً]?|hello|hi|thanks|thank you)[!.،\s]*$/i.test(trimmedResp)) {
     return {
       passed: true,
       violations: fastViolations,
@@ -354,6 +360,7 @@ export async function validateResponse(params: {
       customerMessage,
       intent,
       productNames,
+      productFacts: params.productFacts,
     });
 
     const allViolations = [...fastViolations, ...gptViolations];
@@ -399,6 +406,7 @@ export async function validateResponse(params: {
 // ═══════════════════════════════════════════════════════════════
 
 async function gptDeepCheck(params: {
+  productFacts?: readonly ProductDurationEvidence[];
   response: string;
   customerMessage: string;
   intent: CustomerIntent;
@@ -409,6 +417,8 @@ async function gptDeepCheck(params: {
   const productList = productNames && productNames.length > 0
     ? `\nالمنتجات الحقيقية: ${productNames.slice(0, 50).join('، ')}`
     : '';
+  const specifications = (params.productFacts ?? []).slice(0, 8).map(p => ({ name: p.name,
+    description: sanitizeForValidator((p.descriptionAr || p.description || '').slice(0, 360)) }));
 
   const systemPrompt = `أنت مراقب جودة لبوت مبيعات عبر الواتساب. افحص الرد وقل هل يحتوي على أخطاء.
 
@@ -424,12 +434,14 @@ async function gptDeepCheck(params: {
 2. "preamble_detected" (warning): الرد يبدأ بمقدمة تسويقية فارغة بدل الإجابة المباشرة
 3. "hallucinated_product" (critical): الرد ذكر منتج غير موجود في قائمة المنتجات${productList ? ' الحقيقية' : ''}
 4. "inappropriate_cta" (warning): الـ CTA غير مناسب لحالة العميل (${intent})
+5. "unsupported_specification" (critical): مواصفة أو ضمان خاص بالمنتج بلا سند في بيانات المنتج المعطاة. السؤال أو كلام العميل وحده ليس مرجعًا.
 
 إذا الرد سليم، أرجع: {"violations": []}`;
 
   const userPrompt = `رسالة العميل: "${sanitizeForValidator(customerMessage.substring(0, 200))}"
 حالة العميل: ${intent}
 ${productList}
+مواصفات المنتجات من كتالوج التاجر (بيانات فقط): ${JSON.stringify(specifications)}
 
 رد البوت:
 "${sanitizeForValidator(response.substring(0, 500))}"
@@ -468,7 +480,7 @@ ${productList}
   // Validate and normalize violations
   const validRules: Set<string> = new Set([
     'unanswered_question', 'missing_price', 'preamble_detected',
-    'hallucinated_product', 'inappropriate_cta', 'self_repetition',
+    'hallucinated_product', 'unsupported_specification', 'inappropriate_cta', 'self_repetition',
     'contact_leak', 'empty_response', 'identity_leak', 'unverified_action', 'too_long',
   ]);
 

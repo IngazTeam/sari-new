@@ -50,10 +50,12 @@ export function samePublicWebsiteOrigin(value: string, base: string) {
 /** GET only, no proxy/cookies/scripts. Validate and pin every redirect before opening its socket. */
 export async function requestPublicWebsite(
   input: string,
-  options: { headers?: Record<string, string> } = {}
+  options: { headers?: Record<string, string>; timeoutMs?: number } = {}
 ) {
   let agent: https.Agent | undefined;
-  const deadline = Date.now() + MAX_TIME;
+  const timeout = options.timeoutMs ?? MAX_TIME;
+  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > MAX_TIME) throw new PublicWebsiteError('WEBSITE_FETCH_FAILED');
+  const deadline = Date.now() + timeout;
   let url = publicWebsiteUrl(input);
   const initialOrigin = url.origin;
   const baseHeaders: Record<string, string> = {

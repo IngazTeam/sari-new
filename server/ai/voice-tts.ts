@@ -1,5 +1,9 @@
 import { withAiBudget } from './budget-ledger';
+import {readBoundedProviderBody} from './bounded-provider-body';
 import { getOptionalZahyPiRequestContext } from './zahypi-client';
+import { resolveZahyPiRuntimeConfig } from './zahypi-client';
+import { getPool } from '../db/connection';
+import { GoogleAuth } from 'google-auth-library';
 
 export type VoiceTtsResult = {
   buffer: Buffer;
@@ -11,7 +15,7 @@ export type SynthesizeSaudiVoiceOptions = {
   merchantId?: number;
   voiceId?: string;
   dialect?: string;
-  provider?: 'auto' | 'hamsa' | 'elevenlabs';
+  provider?: 'auto' | 'hamsa' | 'elevenlabs' | 'gemini';
 };
 
 const TTS_TIMEOUT_MS = 8_000;
@@ -21,39 +25,7 @@ const ALLOWED_DIALECTS = new Set(['ksa', 'gulf', 'egypt', 'shami', 'msa']);
 const DEFAULT_ELEVENLABS_VOICE_ID = '21m00Tcm4TlvDq8ikWAM';
 const SAFE_VOICE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
-async function readBoundedAudioBuffer(response: Response, providerLabel: string): Promise<Buffer> {
-  const declared = Number(response.headers?.get?.('content-length') || '0');
-  if (Number.isFinite(declared) && declared > MAX_TTS_AUDIO_BYTES) {
-    void response.body?.cancel().catch(() => undefined);
-    throw new Error(`${providerLabel} TTS audio exceeds size cap`);
-  }
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader();
-    const chunks: Buffer[] = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        total += value.byteLength;
-        if (total > MAX_TTS_AUDIO_BYTES) {
-          void reader.cancel().catch(() => undefined);
-          throw new Error(`${providerLabel} TTS audio exceeds size cap`);
-        }
-        chunks.push(Buffer.from(value));
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    return Buffer.concat(chunks, total);
-  }
-  const arrayBuffer = await response.arrayBuffer();
-  if (arrayBuffer.byteLength > MAX_TTS_AUDIO_BYTES) {
-    throw new Error(`${providerLabel} TTS audio exceeds size cap`);
-  }
-  return Buffer.from(arrayBuffer);
-}
+const readBoundedAudioBuffer = (response:Response, label:string, limit=MAX_TTS_AUDIO_BYTES) => readBoundedProviderBody(response,label,limit);
 
 async function callHamsaTts(
   apiKey: string,
@@ -132,6 +104,40 @@ async function callElevenLabsTts(
   return buffer;
 }
 
+const dialectPrompt: Record<string, string> = { ksa:'Saudi Arabic', gulf:'Gulf Arabic', egypt:'Egyptian Arabic', shami:'Levantine Arabic', msa:'Modern Standard Arabic' };
+
+async function geminiSpeech(text: string, options: SynthesizeSaudiVoiceOptions): Promise<VoiceTtsResult | null> {
+  const model = process.env.SARI_GEMINI_TTS_MODEL?.trim();
+  const project = process.env.SARI_GEMINI_TTS_PROJECT?.trim();
+  if (!model || !/^gemini-[a-zA-Z0-9.-]{1,88}-tts(?:-preview)?$/.test(model) || !project || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project)
+    || !options.merchantId || !ALLOWED_DIALECTS.has(options.dialect ?? 'ksa')) return null;
+  const route = await resolveZahyPiRuntimeConfig(undefined, { refresh:true });
+  if (!route.enabled || route.provider !== 'openai') return null;
+  const pool = await getPool();
+  if (!pool) return null;
+  // Cloud TTS returns encoded audio without token usage. Require an approved flat rate for this bounded call.
+  const [cards] = await pool.execute<any[]>("SELECT 1 FROM ai_price_cards WHERE enabled=1 AND provider='gemini' AND model=? AND flat_micro_usd>0 AND input_micro_usd_per_million=0 AND output_micro_usd_per_million=0", [model]);
+  if (!cards.length) return null;
+  const buffer = await withAiBudget({ merchantId: options.merchantId, provider:'gemini', model, taskType:'voice.tts',
+    inputTokens: Buffer.byteLength(text), maxOutputTokens:0 }, async () => {
+    const token = await new GoogleAuth({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] }).getAccessToken();
+    if (!token) throw Error('Cloud speech authorization unavailable');
+    const result = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize', { method:'POST', redirect:'error',
+      signal:AbortSignal.timeout(TTS_TIMEOUT_MS), headers:{ Authorization:'Bearer '+token,'x-goog-user-project':project,'Content-Type':'application/json' },
+      body:JSON.stringify({ input:{ text, prompt:'Read the supplied text verbatim in '+dialectPrompt[options.dialect ?? 'ksa']+'.' },
+        voice:{ languageCode:options.dialect === 'egypt' ? 'ar-EG' : 'ar-001', name:options.voiceId && SAFE_VOICE_ID_PATTERN.test(options.voiceId) ? options.voiceId : 'Kore', modelName:model },
+        audioConfig:{ audioEncoding:'OGG_OPUS' } }) });
+    if (!result.ok) { await result.body?.cancel(); throw Error('Cloud speech unavailable'); }
+    const raw = await readBoundedAudioBuffer(result, 'Gemini', Math.ceil(MAX_TTS_AUDIO_BYTES * 4 / 3) + 512);
+    const encoded = JSON.parse(raw.toString('utf8')).audioContent;
+    if (typeof encoded !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(encoded)) throw Error('Invalid speech response');
+    const audio = Buffer.from(encoded, 'base64');
+    if (audio.length > MAX_TTS_AUDIO_BYTES || audio.toString('ascii',0,4) !== 'OggS' || !audio.subarray(0,256).includes(Buffer.from('OpusHead'))) throw Error('Invalid speech encoding');
+    return audio;
+  }, () => ({ prompt_tokens:Buffer.byteLength(text),completion_tokens:0 }));
+  return {buffer,contentType:'audio/ogg',fileName:'voice-reply.ogg'};
+}
+
 /**
  * Synthesizes a Saudi Arabic voice reply (OGG/Opus) using Hamsa or ElevenLabs
  * under platform AI budget governance and an 8s timeout.
@@ -143,6 +149,10 @@ export async function synthesizeSaudiVoiceReply(
 ): Promise<VoiceTtsResult | null> {
   const cleanText = text?.trim().slice(0, MAX_TTS_TEXT_CHARS);
   if (!cleanText) return null;
+  if (options?.provider === 'gemini') {
+    if (text.trim().length > MAX_TTS_TEXT_CHARS) return null;
+    try { return await geminiSpeech(cleanText, options); } catch { return null; }
+  }
 
   const hamsaKey = process.env.HAMSA_API_KEY?.trim();
   const elevenKey = process.env.ELEVENLABS_API_KEY?.trim();

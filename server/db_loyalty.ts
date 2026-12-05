@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import {allocateLoyaltyGift,settleLoyaltyGift} from './loyalty/sales-gifts';
 import {
   loyaltyDatabase,
   loyaltyContext,
@@ -666,6 +667,7 @@ export async function updateLoyaltyRedemption(
 ) {
   const merchantId = loyaltyContext()?.merchantId;
   if (!merchantId) fail('transaction_required');
+  if (data.status) await settleLoyaltyGift(loyaltyContext()!.tx,merchantId,id,data.status);
   const db = await loyaltyDatabase();
   await db
     .update(loyaltyRedemptions)
@@ -762,6 +764,9 @@ export async function redeemReward(
       Number(redemption.insertId)
     );
 
+    if (reward.productId && ['gift','free_product'].includes(reward.type)) {
+      await allocateLoyaltyGift(loyaltyContext()!.tx,merchantId,Number(redemption.insertId),reward.productId);
+    }
     await incrementRewardRedemption(rewardId);
 
     return redemption;

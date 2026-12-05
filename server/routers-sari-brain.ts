@@ -1,3 +1,4 @@
+import { qualificationReviewInput, reviewLeadOpportunity } from './ai/lead-qualification-history';
 import { readKnowledgeSourceGroups } from './knowledge/source-groups';
 import {knowledgeActivityInput} from '../shared/knowledge-activity';
 import {readKnowledgeActivity} from './knowledge/activity-readout';
@@ -71,6 +72,7 @@ import { reviewKnowledgeRemoval, removeReviewedKnowledge, readKnowledgeRemovalRe
 import { assertRuntimeSchema } from './db/schema-readiness';
 import { getIntegrationAudienceCount } from './integrations/audience-count';
 import { getSalesSectorSettings, updateSalesSectorSettings, salesSectorSelectionSchema } from './ai/sales-sector-settings';
+import { merchantSectorDetail, salesVoiceDialect } from '../shared/sales-sector-playbooks';
 import { salesSectorPlaybooks } from '../shared/sales-sector-playbooks';
 import { hasPermission } from './_core/permissions';
 import { getFollowupPolicy, updateFollowupPolicy, followupPolicyUpdateSchema } from './ai/followup-policy';
@@ -547,9 +549,20 @@ export const sariBrainRouter = router({
   getSalesSector: merchantProcedure.query(async ({ ctx }) => ({
     ...await getSalesSectorSettings(ctx.merchantId), available: salesSectorPlaybooks.map(p => ({ id: p.id, version: p.version })),
     canManage: hasPermission(ctx.merchantRole, 'bot_settings.manage'),
+    canManageCampaigns: hasPermission(ctx.merchantRole, 'campaigns.manage'),
+    canReadCampaignReports: hasPermission(ctx.merchantRole, 'analytics.read'),
   })),
+  latestMarketBrief: merchantProcedure.query(async ({ctx}) => (await import('./ai/daily-market-brief')).latestMarketBrief(ctx.merchantId)),
+  leadQualificationHistory: permissionProcedure('conversations.read').input(z.object({profileId:z.number().int().positive()}).strict())
+    .query(async ({ctx,input})=>({...await (await import('./ai/lead-qualification-history')).leadQualificationHistory(ctx.merchantId,input.profileId),
+      canReview:hasPermission(ctx.merchantRole,'conversations.review')})),
+  reviewLeadOpportunity: permissionProcedure('conversations.review').input(qualificationReviewInput)
+    .mutation(({ctx,input})=>reviewLeadOpportunity(ctx.merchantId,ctx.user.id,input)),
+  decideMarketBrief: permissionProcedure('bot_settings.manage')
+    .input(z.object({id:z.number().int().positive(),decision:z.enum(['approved','dismissed']),revision:z.string().regex(/^[a-f0-9]{64}$/).nullable()}).strict())
+    .mutation(async ({ctx,input})=>(await import('./ai/daily-market-brief')).decideMarketBrief(ctx.merchantId,ctx.user.id,input.id,input.decision,input.revision)),
   updateSalesSector: permissionProcedure('bot_settings.manage')
-    .input(z.object({ playbookId: salesSectorSelectionSchema, expectedRevision: z.number().int().nonnegative() }).strict())
+    .input(z.object({ playbookId: salesSectorSelectionSchema, detail: merchantSectorDetail.nullable().optional(), voiceDialect: salesVoiceDialect.nullable().optional(), expectedRevision: z.number().int().nonnegative() }).strict())
     .mutation(async ({ ctx, input }) => {
       try { return await updateSalesSectorSettings({ ...input, merchantId: ctx.merchantId, actorUserId: ctx.user.id }); }
       catch { throw new TRPCError({ code: 'CONFLICT', message: 'تغير إعداد دليل البيع؛ حدّث البيانات وأعد المحاولة.' }); }

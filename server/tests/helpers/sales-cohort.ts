@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { seedSealedLearningFixture } from './sealed-learning-fixture';
 import { getPool } from '../../db/connection';
 import { upsertDNA } from '../../db/learning';
 import { attachLearningEvidence } from '../../ai/learning-evidence';
@@ -17,6 +18,7 @@ export async function seedCohortProtocol(owner: { merchantId: number; userId: nu
   const query = async (sql: string, values: any[] = []): Promise<any> => (await (await getPool())!.execute(sql, values))[0];
   const conversationId = (await query("INSERT INTO conversations (merchantId,customerPhone) VALUES (?,'966500000299')", [owner.merchantId])).insertId;
   const signalId = (await query("INSERT INTO sari_learning_signals (merchant_id,conversation_id,signal_type,customer_message) VALUES (?,?,'price_objection','Synthetic evidence')", [owner.merchantId, conversationId])).insertId;
+  await seedSealedLearningFixture([signalId]);
   const proposal = { merchantId: owner.merchantId, generation: 1, dimension: 'objection_handling' as const, insight: 'Explain value clearly', evidenceCount: 1, confidence: 0.7 };
   await upsertDNA(proposal); const proposalId = Number((await query('SELECT id FROM ai_learning_proposals WHERE merchant_id=?', [owner.merchantId]))[0].id);
   await attachLearningEvidence({ ...proposal, observedSignalIds: [signalId] });
@@ -32,5 +34,5 @@ export async function seedCohortProtocol(owner: { merchantId: number; userId: nu
   design.cohort.exclusions = 'Exclude inactive chats, human takeover, stale messages and explicitly listed customer phones.';
   const protocol = await registerSalesExperimentProtocol(owner.merchantId, owner.userId, { candidateId: candidate.id, artifactDigest: candidate.artifactDigest,
     expectedSectorRevision: 0, requestId: randomUUID(), design });
-  return { protocol, signalId, proposalId };
+  return { protocol, signalId, proposalId, evidenceConversationId: Number(conversationId) };
 }

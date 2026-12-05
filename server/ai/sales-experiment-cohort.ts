@@ -4,7 +4,7 @@ import { checkoutTransaction } from './checkout-agreements';
 import { loadSalesExperimentProtocol } from './sales-experiment-protocol';
 import { requireCurrentLearningPolicyCandidate, LearningPolicyCandidateConflict } from './learning-policy-candidates';
 import { policyArtifactDigest } from './learning-policy-evaluation-bundle';
-import { getSalesSectorPlaybook } from '../../shared/sales-sector-playbooks';
+import { tenantSalesGuide } from '../../shared/sales-sector-playbooks';
 import { listSalesCohortSourcesInput, cohortSourcePage, type ListSalesCohortSourcesInput } from '../../shared/sales-cohort-inspection';
 import { cohortPhone, evaluateSalesCohort, freezeSalesCohortInput, inspectSalesCohortInput, readSalesCohortInput, salesCohortSnapshot,
   type FreezeSalesCohortInput, type SalesCohortSnapshot } from './sales-experiment-cohort-contract';
@@ -26,8 +26,8 @@ async function currentProtocol(c: PoolConnection, merchant: number, protocolId: 
   if (record.state !== 'registered' || record.protocolDigest !== digest) conflict();
   const p = record.protocol;
   await requireCurrentLearningPolicyCandidate(c, merchant, p.candidate.id, p.candidate.artifactDigest);
-  const [rows] = await c.execute<any[]>('SELECT playbook_id,revision FROM ai_sales_sector_settings WHERE merchant_id=? FOR SHARE', [merchant]);
-  const requested = rows[0]?.playbook_id ?? 'general', sector = getSalesSectorPlaybook(requested);
+  const [rows] = await c.execute<any[]>('SELECT playbook_id,revision,sector_detail FROM ai_sales_sector_settings WHERE merchant_id=? FOR SHARE', [merchant]);
+  const requested = rows[0]?.playbook_id ?? 'general', { playbook: sector } = tenantSalesGuide(requested, rows[0]?.sector_detail);
   if (sector.id !== requested || Number(rows[0]?.revision ?? 0) !== p.sector.revision || sector.id !== p.sector.playbook.id || policyArtifactDigest(sector) !== p.sector.digest) conflict();
   return record;
 }

@@ -2,11 +2,12 @@
 import { salesPromotionsPrompt } from './promotion-evidence';
 import { updateDealStage } from './deal-stage';
 export { STAGE_ORDER } from './deal-stage';
-import { understandConversation, understandPreview, UNDERSTANDING_UNAVAILABLE } from './conversation-understanding';
+import { understandConversation, understandPreview, salesReplyWhileUnavailable } from './conversation-understanding';
 import { withConversationUnderstanding, currentConversationUnderstanding, hasConversationUnderstanding, contextualHandoffRequested, conversationUnderstandingIdentity } from './conversation-understanding-context';
 import { conversationHandoffSummary, handoffPrompt } from './conversation-handoff';
 import { reviewSalesResponse } from './review-sales-response';
-import { budgetAlternativeReply, negotiationProductIds } from './price-negotiation';
+import { researchSalesProductEvidence,productEvidencePrompt,productReviewFacts } from './public-product-evidence';
+import { generateSalesDraft, negotiationProductIds } from './price-negotiation';
 import { buildSalesReplyMessages, CONTEXTUAL_REPLY_UNAVAILABLE } from './sales-reply-prompt';
 import { getMerchantVirtualAgent } from './virtual-agent-context';
 import { resolveContextualAgent, contextualAgentPrompt, type ContextualAgent } from './contextual-agent-routing';
@@ -1698,11 +1699,13 @@ async function chatWithSariScoped(params: ChatWithSariParams): Promise<string> {
       try {
         const context = await understandPreview(params.merchantId, params.message);
         return await withConversationUnderstanding(context, () => chatWithSariUnderstood({ ...params, conversationId: undefined, incomingMessageId: undefined }, 0));
-      } catch { return UNDERSTANDING_UNAVAILABLE; }
+      } catch { return salesReplyWhileUnavailable(params.message); }
     }
+    let transactionalTurn = false;
     try {
       const context = await understandConversation({ ...params, conversationId: params.conversationId, incomingMessageId: params.incomingMessageId });
-      if (!context) return UNDERSTANDING_UNAVAILABLE;
+      if (!context) return salesReplyWhileUnavailable(params.message);
+      transactionalTurn = ['request_purchase','modify_offer','confirm_offer','request_booking','confirm_booking','select_session'].includes(context.analysis.action);
       return await withConversationUnderstanding(context, async () => {
         if (context.analysis.memoryFacts?.length) {
           const { captureContextualCustomerMemory } = await import('./customer-memory');
@@ -1710,7 +1713,7 @@ async function chatWithSariScoped(params: ChatWithSariParams): Promise<string> {
         }
         return chatWithSariUnderstood(params, memoryHistoryCutoff);
       });
-    } catch { return UNDERSTANDING_UNAVAILABLE; }
+    } catch { return salesReplyWhileUnavailable(params.message, transactionalTurn); }
   }
   return chatWithSariUnderstood(params, memoryHistoryCutoff);
 }
@@ -1730,6 +1733,13 @@ async function chatWithSariUnderstood(params: ChatWithSariParams, memoryHistoryC
     return escalation.message;
   }
   if (!params.isGroupMessage && params.conversationId && params.incomingMessageId) {
+    const watch = currentConversationUnderstanding(params.message)?.stockWatch;
+    if (watch) {
+      const { handleStockWatch } = await import('./stock-watch');
+      const reply = await handleStockWatch({ merchantId: params.merchantId, conversationId: params.conversationId,
+        incomingMessageId: params.incomingMessageId, customerPhone: params.customerPhone }, watch);
+      if (reply) return reply;
+    }
     const { handleAppointmentReminder } = await import('../appointment-reminders');
     const reminder = await handleAppointmentReminder({ merchantId: params.merchantId, conversationId: params.conversationId,
       incomingMessageId: params.incomingMessageId, customerPhone: params.customerPhone }, params.message);
@@ -2271,7 +2281,8 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
         : sanitizeForPrompt(params.message.substring(0, 16000));
 
       const salesTurnPolicy = buildSalesTurnPolicy({ intent: earlyIntent, customerMessage: params.message, lastAssistantMessage: lastAssistantContent, sectorPlaybook });
-      const messages = buildSalesReplyMessages({ systemPrompt, salesTurnPolicy,
+      const productReference=await researchSalesProductEvidence(params.merchantId,understandingNow,freshInjectedProducts,params.message);
+      const messages = buildSalesReplyMessages({ systemPrompt:systemPrompt+productEvidencePrompt(productReference), salesTurnPolicy,
         examples: FEW_SHOT_EXAMPLES, history: previousMessages, currentUserContent: userContent });
 
       // Dynamic maxTokens: higher for catalog/list queries so GPT can list all products
@@ -2279,19 +2290,19 @@ ${sanitizeForPrompt(agent.personalityPrompt)}
       const maxTokens = isCatalogQuery
         ? Math.min(personalitySettings.maxResponseLength * 4, 1500)
         : Math.min(personalitySettings.maxResponseLength * 2, 600);
-      const budgetReply = budgetAlternativeReply(understandingNow, freshInjectedProducts, params.message, replyLanguage);
-      let response = budgetReply ?? await callGPT4(messages, {
-        temperature: 0.7,
-        maxTokens,
-        taskType: 'sari.reply',
-      });
+      const draft = await generateSalesDraft({ analysis: understandingNow, products: freshInjectedProducts,
+        customer: params.message, language: replyLanguage, messages,
+        generate: prompt => callGPT4(prompt, { temperature: 0.7, maxTokens, taskType: 'sari.reply' }),
+        refresh: () => readReplyCatalog(params.merchantId) });
+      let response = draft.text;
 
       const fastReviewProducts = freshInjectedProducts;
-      params.onSalesDraft?.(budgetReply ? 'catalog' : 'model', response, fastReviewProducts.map(p => p.id));
+      params.onSalesDraft?.(draft.source, response, fastReviewProducts.map(p => p.id));
       response = await reviewSalesResponse({ merchantId: params.merchantId, response, customerMessage: params.message, intent,
+        productFacts: productReviewFacts(fastReviewProducts,productReference),
         conversationHistory: previousMessages,
         productNames: fastReviewProducts.map((p: any) => p.price != null ? `${p.name} (${formatProductPrice(p)})` : p.name).filter(Boolean),
-        rejectCorrection: (candidate, original) => productDenialGuard(candidate, original, fastReviewProducts) || !!budgetReply,
+        rejectCorrection: (candidate, original) => productDenialGuard(candidate, original, fastReviewProducts) || draft.negotiated,
       });
 
       // Record metric (fire-and-forget)
@@ -2676,7 +2687,8 @@ ${sanitizeForPrompt(selectedAgent.personalityPrompt)}
 
     // Prepare messages with few-shot examples for better quality
     const salesTurnPolicy = buildSalesTurnPolicy({ intent: earlyIntent, customerMessage: params.message, lastAssistantMessage: lastAssistantContent, sectorPlaybook });
-    const messages = buildSalesReplyMessages({ systemPrompt, salesTurnPolicy,
+    const productReference=await researchSalesProductEvidence(params.merchantId,currentConversationUnderstanding(params.message),productsToShow,params.message);
+    const messages = buildSalesReplyMessages({ systemPrompt:systemPrompt+productEvidencePrompt(productReference), salesTurnPolicy,
       examples: FEW_SHOT_EXAMPLES, history: previousMessages, currentUserContent: userContentFull });
 
     // Call GPT-4 with optimized parameters
@@ -2685,18 +2697,18 @@ ${sanitizeForPrompt(selectedAgent.personalityPrompt)}
     const maxTokens = isCatalogQueryFull
       ? Math.min(personalitySettings.maxResponseLength * 4, 1500)
       : Math.min(personalitySettings.maxResponseLength * 2, 600);
-    const budgetReply = budgetAlternativeReply(currentConversationUnderstanding(params.message), productsToShow, params.message, replyLanguage);
-    let response = budgetReply ?? await callGPT4(messages, {
-      temperature: 0.7, // Balanced between creativity and consistency
-      maxTokens,
-      taskType: 'sari.reply',
-    });
+    const draft = await generateSalesDraft({ analysis: currentConversationUnderstanding(params.message), products: productsToShow,
+      customer: params.message, language: replyLanguage, messages,
+      generate: prompt => callGPT4(prompt, { temperature: 0.7, maxTokens, taskType: 'sari.reply' }),
+      refresh: () => readReplyCatalog(params.merchantId) });
+    let response = draft.text;
 
-    params.onSalesDraft?.(budgetReply ? 'catalog' : 'model', response, (productsToShow || []).map(p => p.id));
+    params.onSalesDraft?.(draft.source, response, (productsToShow || []).map(p => p.id));
     response = await reviewSalesResponse({ merchantId: params.merchantId, response, customerMessage: params.message, intent,
+      productFacts: productReviewFacts(productsToShow,productReference),
       conversationHistory: previousMessages,
       productNames: (productsToShow || []).map((p: any) => p.price != null ? `${p.name} (${formatProductPrice(p)})` : p.name).filter(Boolean),
-      rejectCorrection: (candidate, original) => productDenialGuard(candidate, original, productsToShow || []) || !!budgetReply,
+      rejectCorrection: (candidate, original) => productDenialGuard(candidate, original, productsToShow || []) || draft.negotiated,
     });
 
     // Adjust response based on sentiment — AFTER validator to preserve empathy prefix

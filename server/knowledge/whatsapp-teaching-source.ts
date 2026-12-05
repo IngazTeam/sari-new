@@ -4,6 +4,7 @@ import { getDb, type SariDb } from "../db/connection";
 import { currentInboundExecution } from "../messaging/inbound-context";
 import type { KnowledgeTransaction } from "./transaction";
 import { quotedEscalationMessageId } from "../ai/escalation-relay";
+import { verifiedMerchantVoice } from '../automation/merchant-voice-proof';
 
 export type TeachingSource = Readonly<{
   merchantId: number;
@@ -14,6 +15,7 @@ export type TeachingSource = Readonly<{
   text: string;
   digest: string;
   quotedMessageId?: string;
+  voiceDigest?: string;
 }>;
 const decode = (value: unknown): any =>
   typeof value === "string" ? JSON.parse(value) : value;
@@ -35,7 +37,8 @@ export async function readTeachingSource(
   text: string,
   executor?: Pick<SariDb | KnowledgeTransaction, "execute">,
   lock = false,
-  quotedMessageId?: string
+  quotedMessageId?: string,
+  allowQuotedVoice = false
 ): Promise<TeachingSource> {
   const execution = currentInboundExecution();
   if (
@@ -53,7 +56,7 @@ export async function readTeachingSource(
   const db = executor || (await getDb());
   if (!db) throw Error("Teaching storage unavailable");
   const [rows] =
-    await db.execute(sql`SELECT j.payload_json,j.event_key,j.instance_id,
+    await db.execute(sql`SELECT j.payload_json,j.merchant_voice_proof,j.event_key,j.instance_id,
       i.instance_id AS account_id,i.provider,i.phone_number AS instance_phone,m.phone,m.emergency_phone,m.escalation_phones
     FROM whatsapp_inbound_jobs j JOIN whatsapp_instances i ON i.id=j.instance_id AND i.merchant_id=j.merchant_id
     JOIN merchants m ON m.id=j.merchant_id JOIN users u ON u.id=m.userId
@@ -87,8 +90,8 @@ export async function readTeachingSource(
       ])
     )
     .digest("hex");
-  const sourceText =
-    md?.extendedTextMessageData?.text ?? md?.textMessageData?.textMessage;
+  const voice=quotedMessageId && allowQuotedVoice ? verifiedMerchantVoice(row.merchant_voice_proof,payload,row.event_key) : null;
+  const sourceText = voice?.text ?? md?.extendedTextMessageData?.text ?? md?.textMessageData?.textMessage;
   const sender = phone(
     payload?.senderData?.sender ?? payload?.senderData?.chatId
   );
@@ -102,7 +105,7 @@ export async function readTeachingSource(
     !sender ||
     sender !== chat ||
     sourceText !== text ||
-    !(
+    !voice && !(
       quotedMessageId
         ? ["textMessage", "extendedTextMessage", "quotedMessage"]
         : ["textMessage", "extendedTextMessage"]
@@ -141,6 +144,7 @@ export async function readTeachingSource(
     authorPhone: sender,
     text,
     ...(quotedMessageId ? { quotedMessageId } : {}),
+    ...(voice ? {voiceDigest:voice.digest} : {}),
   };
   if (!/^[a-f0-9]{64}$/.test(value.eventKey))
     throw Error("Invalid teaching event");

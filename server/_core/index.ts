@@ -591,7 +591,16 @@ async function startServer() {
         }
       });
 
+      cron.schedule('*/10 * * * *', async () => {
+        try { await (await import('../ai/stock-watch')).dispatchStockWatches(); }
+        catch (error) { logError('[Cron] Stock notification check failed', error); }
+      });
+
       // Super Sales Team daily lead scoring & campaign proposals refresh (03:30 UTC)
+      cron.schedule('10 * * * *', async () => {
+        try { await (await import('../ai/daily-market-brief')).runDailyMarketBriefs(); }
+        catch (error) { logError('[Cron] Market research failed', error); }
+      });
       cron.schedule('30 3 * * *', async () => {
         try {
           const { runDailyLeadIntelligenceJob } = await import('../ai/lead-scoring-engine');

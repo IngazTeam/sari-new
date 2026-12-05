@@ -160,6 +160,7 @@ export const campaignsRouter = router({
     // Create new campaign — targetAudience is now stored as JSON
     create: permissionProcedure('campaigns.manage')
         .input(z.object({
+            marketBriefId: z.number().int().positive().optional(),
             name: z.string().trim().min(1).max(255),
             message: z.string().trim().min(1).max(3800),
             imageUrl: campaignImageUrlSchema.optional(),
@@ -177,6 +178,14 @@ export const campaignsRouter = router({
             }
 
             requireCampaignContent(input.message, input.imageUrl);
+            if (input.marketBriefId !== undefined) {
+                if (input.scheduledAt) throw new TRPCError({code:'BAD_REQUEST',message:'Create a draft before scheduling the campaign'});
+                const {draftApprovedBriefCampaign} = await import('./ai/daily-market-brief');
+                const id = await draftApprovedBriefCampaign(merchant.id,input.marketBriefId,input);
+                const linked = await getCampaignById(id);
+                if (linked?.merchantId !== merchant.id) throw new TRPCError({code:'NOT_FOUND',message:'Campaign unavailable'});
+                return linked;
+            }
             const campaign = await createCampaign({
                 merchantId: merchant.id,
                 name: input.name,

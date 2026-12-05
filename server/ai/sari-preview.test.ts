@@ -149,7 +149,7 @@ describe("isolated preview engine", () => {
   ])("labels catalog replies and rechecks budget, stock and tenant for %j", async update => {
     const original = { id: 7, merchantId: 20, name: "عطر مركز", price: 45000, stock: 2, category: "عطور", currency: "SAR", priceUnit: "minor" };
     const daily = { ...original, id: 8, name: "عطر يومي", price: 27500 };
-    m.products.mockResolvedValueOnce([original, daily]).mockResolvedValueOnce([original, { ...daily, ...update }]);
+    m.products.mockResolvedValueOnce([original, daily]).mockResolvedValue([original, { ...daily, ...update }]);
     m.interpretation.mockImplementation(async messages => JSON.stringify({ ...interpretation(messages),
       intent: "objecting", goal: "understand_objection", nextStep: "address_objection", objection: "price",
       productIds: [7, 8], budgetAlternative: { offerMessageId: 2, offeredProductId: 7, alternativeProductId: 8, currency: "SAR", amountText: "٣٠٠" },
@@ -160,7 +160,7 @@ describe("isolated preview engine", () => {
     expect(m.products).toHaveBeenLastCalledWith(20, { ids: [7, 8] });
     expect(reply.source).toBe("catalog");
     expect(reply.response.includes(daily.name)).toBe(update.offered);
-    expect(m.reply).not.toHaveBeenCalled();
+    expect(m.reply).toHaveBeenCalledTimes(update.offered ? 1 : 0);
   });
   const agent = (id: number, extra: Record<string, unknown> = {}) => ({
     id,
