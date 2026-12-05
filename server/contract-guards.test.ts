@@ -414,7 +414,8 @@ describe('CG-10: Complete group routing coverage', () => {
     const plan = wh.slice(wh.indexOf('const replyPlan = buildReplyPlan'), wh.indexOf('const delivery = await dispatchReplyPlan'));
     expect(plan).toContain('to: groupChatId || customerPhone');
     expect(plan).toContain('welcome: plannedWelcome');
-    expect(plan).toContain('media: richReply.media');
+    expect(plan).toContain('media: voice ? [...richReply.media, voice] : richReply.media');
+    expect(wh).toContain('const voice = !groupChatId && voiceMessage && process.env.SARI_GEMINI_TTS_MODEL');
     expect(readFile('./server/messaging/reply-plan.ts')).toContain('to: input.to');
   });
 
