@@ -227,14 +227,19 @@ describe.each(["fast", "full"])(
     beforeEach(() => {
       if (path === "fast") m.session.mockResolvedValue({ ...state });
     });
-    it("continues the delivered offer through غالي and آخري ٣٠٠ with a fresh affordable alternative", async () => {
+    it.each(['verified', 'initial read failure', 'final read failure'])("continues the delivered offer through غالي and آخري ٣٠٠ (%s)", async availability => {
       const items = [
         { id: 7, name: "عطر العنبر المركز", price: 45000 },
         { id: 8, name: "عطر العنبر اليومي", price: 27500 },
         { id: 9, name: "عطر العنبر الخاص", price: 32500 },
       ].map(p => ({ ...p, merchantId: input.merchantId, category: "عطور", currency: "SAR", priceUnit: "minor", stock: 3 }));
-      m.products.mockImplementation(async (_merchant, options) => items.filter(p => !options?.ids || options.ids.includes(p.id)));
       const messages: UnderstandingInput['messages'] = [];
+      let draftedAlternative=false;
+      m.products.mockImplementation(async (_merchant, options) => {
+        if (messages.at(-1)?.content === 'آخري ٣٠٠' && (availability === 'initial read failure'
+          || availability === 'final read failure' && draftedAlternative)) throw new Error('Catalog unavailable');
+        return items.filter(p => !options?.ids || options.ids.includes(p.id));
+      });
       const catalog = items.map(p => ({ ...p, priceMinor: p.price, provider: 'local' }));
       let prior: UnderstandingInput['previousPriceTurn'];
       const base = m.understanding.getMockImplementation()!;
@@ -258,7 +263,10 @@ describe.each(["fast", "full"])(
       m.call.mockImplementation(async (_messages, options) => {
         if (options.taskType === 'sari.response.critique') return JSON.stringify({ passed: true, failures: [], suggestions: '', score: 9 });
         if (options.taskType === 'sari.response.validate') return '{"violations":[]}';
-        if (options.taskType === 'sari.reply' && drafts.length) return drafts.shift();
+        if (options.taskType === 'sari.reply' && drafts.length) {
+          draftedAlternative = drafts.length === 1;
+          return drafts.shift();
+        }
         throw new Error('Unexpected model call in the negotiation transcript');
       });
       const observedDrafts = vi.fn();
@@ -274,6 +282,13 @@ describe.each(["fast", "full"])(
       expect(prior?.round).toBe(1);
       const last = await turn("آخري ٣٠٠");
       expect(prior?.round).toBe(2);
+      if (availability !== 'verified') {
+        expect(last).toMatch(/٣٠٠|300/);
+        expect(last).toContain('ما تأكدت');
+        expect(last).not.toMatch(/٢٧٥|275|عطر العنبر اليومي|وش الحد/);
+        expect(observedDrafts.mock.calls.at(-1)?.[0]).toBe('guardrail');
+        return;
+      }
       expect(last).toContain("عطر العنبر اليومي");
       expect(last).toMatch(/٢٧٥|275/);
       expect(last).toContain("بدل عطر العنبر المركز");

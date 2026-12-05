@@ -67,6 +67,8 @@ export const leadIntelligenceRouter = router({
         canManage,
         merchantId,
         totalScored: 0,
+        totalProfiles: 0,
+        scoredToday: 0,
         gradeCounts: { A: 0, B: 0, C: 0, D: 0 },
         avgResponseDelaySec: null as number | null,
         vipAndPremiumCount: 0,
@@ -80,16 +82,17 @@ export const leadIntelligenceRouter = router({
 
       const [aggRows] = await pool.execute(
         `SELECT
-           COUNT(*) AS totalScored,
-           SUM(CASE WHEN lead_grade = 'A' THEN 1 ELSE 0 END) AS gradeA,
-           SUM(CASE WHEN lead_grade = 'B' THEN 1 ELSE 0 END) AS gradeB,
-           SUM(CASE WHEN lead_grade = 'C' THEN 1 ELSE 0 END) AS gradeC,
-           SUM(CASE WHEN lead_grade = 'D' THEN 1 ELSE 0 END) AS gradeD,
-           SUM(CASE WHEN purchasing_power IN ('vip', 'premium') AND segment_tag <> 'opted_out' THEN 1 ELSE 0 END) AS vipAndPremiumCount,
-           SUM(CASE WHEN segment_tag = 'opted_out' THEN 1 ELSE 0 END) AS optedOutCount,
-           ROUND(AVG(CASE WHEN avg_response_delay_sec IS NOT NULL AND segment_tag <> 'opted_out' THEN avg_response_delay_sec ELSE NULL END)) AS avgDelay
+           COUNT(*) AS totalProfiles, COUNT(last_scored_at) AS totalScored,
+           COUNT(CASE WHEN last_scored_at >= UTC_DATE() THEN 1 END) AS scoredToday,
+           COUNT(CASE WHEN last_scored_at IS NOT NULL AND lead_grade = 'A' THEN 1 END) AS gradeA,
+           COUNT(CASE WHEN last_scored_at IS NOT NULL AND lead_grade = 'B' THEN 1 END) AS gradeB,
+           COUNT(CASE WHEN last_scored_at IS NOT NULL AND lead_grade = 'C' THEN 1 END) AS gradeC,
+           COUNT(CASE WHEN last_scored_at IS NOT NULL AND lead_grade = 'D' THEN 1 END) AS gradeD,
+           COUNT(CASE WHEN last_scored_at IS NOT NULL AND purchasing_power IN ('vip', 'premium') AND segment_tag <> 'opted_out' THEN 1 END) AS vipAndPremiumCount,
+           COUNT(CASE WHEN last_scored_at IS NOT NULL AND segment_tag = 'opted_out' THEN 1 END) AS optedOutCount,
+           ROUND(AVG(CASE WHEN last_scored_at IS NOT NULL AND segment_tag <> 'opted_out' THEN avg_response_delay_sec END)) AS avgDelay
          FROM customer_profiles
-        WHERE merchant_id = ? AND last_scored_at IS NOT NULL`,
+        WHERE merchant_id = ?`,
         [merchantId],
       );
       const agg = (Array.isArray(aggRows) ? (aggRows as any[])[0] : null) || {};
@@ -167,6 +170,8 @@ export const leadIntelligenceRouter = router({
         canManage,
         merchantId,
         totalScored: Number(agg.totalScored || 0),
+        totalProfiles: Number(agg.totalProfiles || 0),
+        scoredToday: Number(agg.scoredToday || 0),
         gradeCounts: {
           A: Number(agg.gradeA || 0),
           B: Number(agg.gradeB || 0),

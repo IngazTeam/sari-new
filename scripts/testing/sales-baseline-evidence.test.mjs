@@ -1,12 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { finalizeScenarioEvidence } from './sales-baseline-evidence.mjs';
+import { finalizeScenarioEvidence, verifyNegotiationBaseline } from './sales-baseline-evidence.mjs';
 
 const model = 'test-seller';
 const row = (id, task) => ({ reservation_key: id, task_type: task, model, provider: 'openai', state: 'settled' });
 const intent = row('i', 'sari.customer.intent');
 const reply = row('s', 'sari.reply');
 const turn = () => ({ draft: { source: 'model' }, finalText: 'model', understanding: { state: 'ready' }, usage: [intent, reply] });
+
+test('verifies all three model replies against the delivered offer, live price and ceiling', () => {
+  const original = { id:1, name:'عطر مركز', currency:'SAR', priceMinor:45000, stock:4 };
+  const alternative = { id:2, name:'عطر يومي', currency:'SAR', priceMinor:27500, stock:3 };
+  const entry = { id:'negotiation', productIds:{premium:1,daily:2}, allBuyerRepliesVerifiedAsModelText:true,
+    turns:[{liveUnderstanding:true,catalog:[original,alternative],reply:original.name,outgoingMessageId:2},
+      {liveUnderstanding:true,understanding:{analysis:{objection:'price'}},reply:'وش الحد؟',outgoingMessageId:4},
+      {liveUnderstanding:true,catalog:[original,alternative],reply:'عطر يومي بسعر ٢٧٥ ريال بدل عطر مركز. يناسبك؟',understanding:{analysis:{
+        budgetAlternative:{offerMessageId:2,offeredProductId:1,alternativeProductId:2,currency:'SAR'},
+        qualification:{ productFit:[{productId:2,priceEvidence:{currency:'SAR',unitMinor:27500,ceilingMinor:30000}}] }}}}] };
+  assert.equal(verifyNegotiationBaseline(entry),true);
+  for(const change of [
+    e=>{e.allBuyerRepliesVerifiedAsModelText=false;}, e=>{e.turns[2].catalog[1].stock=0;},
+    e=>{e.turns[2].catalog[1].priceMinor=33500;}, e=>{e.turns[2].understanding.analysis.budgetAlternative.offerMessageId=4;},
+    e=>{e.turns[2].reply='وش ميزانيتك؟';}, e=>{e.turns[1].liveUnderstanding=false;},
+    e=>{e.turns[2].reply='عطر يومي بسعر ٣٧٥ ريال بدل عطر مركز';},
+  ]) {
+    const copy=structuredClone(entry);
+    change(copy);
+    assert.equal(verifyNegotiationBaseline(copy), false);
+  }
+});
 
 test('attributes late settlement to the original turn', () => {
   const entry = { turns: [{ ...turn(), usage: [intent, { ...reply, state: 'reserved' }] }], usageAtEnd: [intent, reply] };

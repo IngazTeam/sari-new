@@ -22,7 +22,13 @@ export async function updateSalesSectorSettings(input: { merchantId: number; act
     const [rows] = await connection.execute<any[]>('SELECT revision, sector_detail, voice_dialect FROM ai_sales_sector_settings WHERE merchant_id = ?', [parsed.merchantId]);
     const revision = rows[0]?.revision ?? 0;
     if (revision !== parsed.expectedRevision) throw new Error('Sales settings changed');
-    const guide = tenantSalesGuide(parsed.playbookId, parsed.detail === undefined ? rows[0]?.sector_detail : parsed.detail);
+    const savedDetail = rows[0]?.sector_detail;
+    let detail = parsed.detail === undefined ? savedDetail : parsed.detail;
+    if (parsed.detail && parsed.detail.qualificationPolicy === undefined && savedDetail) {
+      const previous = merchantSectorDetail.parse(typeof savedDetail === 'string' ? JSON.parse(savedDetail) : savedDetail);
+      if (previous.qualificationPolicy) detail = { ...parsed.detail, qualificationPolicy: previous.qualificationPolicy };
+    }
+    const guide = tenantSalesGuide(parsed.playbookId, detail);
     const voice = parsed.voiceDialect === undefined ? rows[0]?.voice_dialect ?? null : parsed.voiceDialect;
     await connection.execute(`INSERT INTO ai_sales_sector_settings (merchant_id, playbook_id, revision, updated_by, sector_detail, voice_dialect)
       VALUES (?, ?, 1, ?, ?, ?) ON DUPLICATE KEY UPDATE playbook_id = VALUES(playbook_id), revision = revision + 1,

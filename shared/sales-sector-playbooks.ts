@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { qualificationPolicy } from './opportunity-qualification';
 
 /** Declarative sales guidance, never catalogue facts or tool permissions. Add a
  * sector here without changing either generation path or the checkout engine. */
@@ -17,6 +18,7 @@ export const publicMarketTerm = z.string().trim().min(1).max(100).regex(new RegE
 export const merchantSectorDetail = z.object({
   activity: z.string().trim().min(1).max(100),
   question: z.string().trim().min(1).max(200),
+  qualificationPolicy: qualificationPolicy.optional(),
   replenishment: z.object({ category: z.string().trim().min(1).max(100), days: z.number().int().min(1).max(1095) }).strict().optional(),
   market: z.object({ city:publicMarketTerm.max(64), country:publicMarketTerm.max(64) }).strict().optional(),
 }).strict().refine(v=>!v.market || publicMarketTerm.safeParse(v.activity).success, 'Market research requires a public activity name');

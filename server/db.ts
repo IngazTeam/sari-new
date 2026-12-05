@@ -1125,12 +1125,15 @@ export async function getProductById(id: number): Promise<Product | undefined> {
 
 export async function getProductsByMerchantId(
   merchantId: number,
-  opts?: { limit?: number; offset?: number; search?: string; ids?: number[] }
+  opts?: { limit?: number; offset?: number; search?: string; exactName?: string; ids?: number[] }
 ): Promise<Product[]> {
   const db = await getDb();
   if (!db) return [];
 
   const conditions = [eq(products.merchantId, merchantId), sql.raw(catalogVisibleSql())];
+  if (opts?.exactName !== undefined) {
+    conditions.push(or(eq(products.name,opts.exactName),eq(products.nameAr,opts.exactName))!);
+  }
   if (opts?.ids) {
     if (opts.ids.length > 200 || opts.ids.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('Invalid product selection');
     if (!opts.ids.length) return [];

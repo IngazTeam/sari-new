@@ -116,6 +116,9 @@ export async function captureDirectCustomerMemory(input: CheckoutIdentity): Prom
     await connection.execute('DELETE FROM sales_opportunity_reviews WHERE merchant_id=? AND profile_id=? AND source_message_id<=?', [input.merchantId,profile.id,watermark]);
     await connection.execute(`UPDATE customer_profiles SET preferences=NULL, pain_points=NULL, last_objection=NULL, nickname=NULL,
       child_name=NULL, display_name=NULL, sentiment_avg='neutral', memory_version=memory_version+1,
+      primary_interests_json=NULL, avg_response_delay_sec=NULL, preferred_contact_hour=NULL, last_scored_at=NULL,
+      lead_score=0, lead_grade='C', interest_score=0, recency_score=0, purchase_propensity=0, purchasing_power='mid',
+      segment_tag=IF(segment_tag='opted_out','opted_out','new_lead'), next_best_action=IF(segment_tag='opted_out','do_not_disturb',NULL),
       memory_forget_before_message_id=? WHERE id=? AND merchant_id=?`, [watermark, profile.id, input.merchantId]);
     const [owned] = await connection.execute<any[]>('SELECT id FROM conversations WHERE merchantId=? AND customerPhone=?', [input.merchantId, input.customerPhone]);
     await connection.execute(`UPDATE session_contexts s JOIN conversations c ON c.id=s.conversation_id AND c.merchantId=s.merchant_id

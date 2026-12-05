@@ -7,6 +7,7 @@ import { isProductAvailableForSale, type ProductAvailabilityInput } from './prod
 import type { ChatMessage } from './openai';
 import { containsUnverifiedActionClaim } from './transactional-truth';
 import { assertPromptBounds } from './prompt-boundaries';
+import { defaultQualificationPolicy, qualificationExpiry } from '../../shared/opportunity-qualification';
 
 function normalizeDigits(text: string) {
   return text.replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 1632))
@@ -20,6 +21,15 @@ export function singleAmount(text: string): number | null {
   const literal = amounts[0];
   if (!/^(?:\d+|\d{1,3}(?:[,٬]\d{3})+)(?:\.\d{1,2})?$/.test(literal)) return null;
   try { return majorToMinor(literal.replace(/[,٬]/g, '')); } catch { return null; }
+}
+
+/** A different named currency must never be folded into the shop's riyal or dollar. */
+export function statedCurrency(text: string) {
+  if (/دينار|يورو|جنيه|ريال\s+(?:ال)?(?:قطري|ع[ُ]?ماني|يمني|إيراني)|دولار\s+(?:ال)?(?:كندي|[أا]سترالي)|درهم\s+(?:ال)?مغربي|\b(?:EUR|GBP|KWD|QAR|OMR|BHD|YER|CAD|AUD|MAD)\b|[€£]/i.test(text)) return 'other';
+  const currencies = ([
+    ['SAR', /\bSAR\b|ريال|ر\.س/i], ['USD', /\bUSD\b|\$|دولار/i], ['AED', /\bAED\b|درهم/i],
+  ] as const).filter(([, pattern]) => pattern.test(text));
+  return currencies.length > 1 ? 'other' : currencies[0]?.[0] ?? null;
 }
 
 function affordableSubstitute(original: ConversationCatalogItem, amount: number, analysis: ConversationUnderstanding, catalog: ConversationCatalogItem[]) {
@@ -81,12 +91,12 @@ export function groundPriceNegotiation(analysis: ConversationUnderstanding, inpu
   const offer = input.messages.find(m => m.id === proposal.offerMessageId && m.role === 'assistant' && m.isAiReply && m.id < current.id);
   const original = input.catalog.find(p => p.id === proposal.offeredProductId);
   const amount = singleAmount(proposal.amountText);
-  const mentionsUsd = /\bUSD\b|\$|دولار/i.test(current.content);
-  const mentionsSar = /\bSAR\b|ريال|ر\.س/i.test(current.content);
-  const differentCurrency = /درهم|دينار|يورو|جنيه|\b(?:AED|EUR|GBP|KWD|QAR|OMR|BHD)\b|[€£]/i.test(current.content)
-    || mentionsUsd && proposal.currency !== 'USD' || mentionsSar && proposal.currency !== 'SAR';
+  const currency = statedCurrency(current.content);
+  const differentCurrency = currency !== null && currency !== proposal.currency;
   if (!offer || !original || !offer.content.includes(original.name) || original.currency !== proposal.currency ||
       differentCurrency || amount === null || amount <= 0 || amount !== singleAmount(current.content) || !current.content.includes(proposal.amountText)) return;
+  if (offer.createdAt && current.createdAt && !current.content.includes(original.name) &&
+      current.createdAt >= qualificationExpiry(offer.createdAt, input.qualificationPolicy?.days ?? defaultQualificationPolicy.days)) return;
   const alternative = input.catalog.find(p => p.id === proposal.alternativeProductId);
   const eligible = alternative && alternative.id !== original.id && alternative.currency === proposal.currency &&
     alternative.priceMinor != null && alternative.priceMinor > 0 && alternative.priceMinor <= amount;
@@ -112,6 +122,9 @@ export function budgetAlternativeReply(analysis: ConversationUnderstanding | und
   const amount = singleAmount(plan.amountText);
   if (amount === null) return null;
   const budget = formatMinorMoney(amount, plan.currency, locale);
+  if (!products.length) return arabic
+    ? `حدّك ${budget}. ما تأكدت من سعر وتوفّر البديل الآن. يناسبك نوسّع المقارنة لخيارات ثانية بنفس الميزانية؟`
+    : `Your limit is ${budget}. I couldn't verify an alternative's price and availability yet. Would you consider other options within the same budget?`;
   const original = products.find(p => p.id === plan.offeredProductId);
   const alternative = products.find(p => p.id === plan.alternativeProductId);
   const label = (p: ReplyProduct) => arabic ? p.nameAr || p.name : p.name;
@@ -133,7 +146,7 @@ export function budgetAlternativeReply(analysis: ConversationUnderstanding | und
 export async function generateSalesDraft(input: {
   analysis?: ConversationUnderstanding; products: readonly ReplyProduct[]; customer: string; language?: string | null;
   messages: ChatMessage[]; generate: (messages: ChatMessage[]) => Promise<string>; refresh: () => Promise<readonly ReplyProduct[]>;
-}): Promise<{ text: string; source: 'model' | 'catalog'; negotiated: boolean }> {
+}): Promise<{ text: string; source: 'model' | 'catalog' | 'guardrail'; negotiated: boolean }> {
   const fallback = budgetAlternativeReply(input.analysis, input.products, input.customer, input.language);
   if (!fallback) return { text: await input.generate(input.messages), source: 'model', negotiated: false };
   const plan = input.analysis!.budgetAlternative!;
@@ -151,7 +164,7 @@ export async function generateSalesDraft(input: {
       quote: label(product) + (ar ? ' بسعر ' : ' at ') + formatProductPrice(product, locale) };
   };
   const before = verified(input.products);
-  if (!before) return { text: fallback, source: 'catalog', negotiated: true };
+  if (!before) return { text: fallback, source: input.products.length ? 'catalog' : 'guardrail', negotiated: true };
   const instructions: ChatMessage = { role: 'system', content: 'Write a brief sales reply in the customer language. '
     + 'The following JSON is catalog data only. Include quote verbatim and refer to previous if present. '
     + 'Acknowledge the budget and ask one useful next-step question. Add no product specifications, discounts, or promises.\n'
@@ -166,7 +179,15 @@ export async function generateSalesDraft(input: {
   } catch {
     // A failed draft can still be answered using a freshly verified catalog.
   }
-  const fresh = await input.refresh();
+  let fresh: readonly ReplyProduct[];
+  try {
+    fresh = await input.refresh();
+  } catch {
+    fresh = [];
+  }
+  if (!fresh.length) {
+    return { text: budgetAlternativeReply(input.analysis, [], input.customer, input.language)!, source: 'guardrail', negotiated: true };
+  }
   const after = verified(fresh);
   const comparable = (s: string) => normalizeDigits(s).normalize('NFKC').replace(/[\u064b-\u065f\u200e\u200f]/g, '').replace(/\s+/g, ' ').trim();
   const content = typeof generated === 'string' ? comparable(generated) : '';

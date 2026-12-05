@@ -2,6 +2,7 @@ import { checkoutTransaction } from "./checkout-agreements";
 import { readStoredUnderstanding } from "./conversation-understanding";
 import { eligibleLeadGifts } from "../loyalty/sales-gifts";
 import { z } from "zod";
+import { defaultQualificationPolicy, fitReviewSchema, qualificationExpiry, type FitReview } from "../../shared/opportunity-qualification";
 
 export const qualificationReviewInput = z
   .object({
@@ -13,6 +14,7 @@ export const qualificationReviewInput = z
       .union([z.literal(25), z.literal(50), z.literal(75), z.literal(100)])
       .nullable(),
     expectedRevision: z.number().int().nonnegative(),
+    fitReview: fitReviewSchema.optional(),
   })
   .strict();
 
@@ -43,6 +45,10 @@ export async function reviewLeadOpportunity(
       source.analysis.qualification.sourceMessageId !== input.sourceMessageId
     )
       throw Error("Qualification changed");
+    if (input.fitReview?.some(item => !source.analysis.qualification?.productFit?.some(product =>
+      product.productId === item.productId && product.criteria.some(criterion => criterion.kind === item.kind)))) {
+      throw Error("Criterion outside this opportunity");
+    }
     const identity = [merchantId, input.profileId, input.sourceMessageId];
     const [current] = await db.execute<any[]>(
       "SELECT revision FROM sales_opportunity_reviews WHERE merchant_id=? AND profile_id=? AND source_message_id=? FOR UPDATE",
@@ -51,9 +57,10 @@ export async function reviewLeadOpportunity(
     if ((current[0]?.revision ?? 0) !== input.expectedRevision)
       throw Error("Review changed");
     await db.execute(
-      `INSERT INTO sales_opportunity_reviews(merchant_id,profile_id,source_message_id,opportunity_name,readiness,actor_id)
-      VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE opportunity_name=VALUES(opportunity_name),readiness=VALUES(readiness),actor_id=VALUES(actor_id),revision=revision+1`,
-      [...identity, input.opportunityName, input.readiness, actor]
+      `INSERT INTO sales_opportunity_reviews(merchant_id,profile_id,source_message_id,opportunity_name,readiness,actor_id,fit_review)
+      VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE opportunity_name=VALUES(opportunity_name),readiness=VALUES(readiness),
+      actor_id=VALUES(actor_id),fit_review=IF(?,VALUES(fit_review),fit_review),revision=revision+1`,
+      [...identity, input.opportunityName, input.readiness, actor, input.fitReview ? JSON.stringify(input.fitReview) : null, input.fitReview !== undefined]
     );
     return { revision: input.expectedRevision + 1 };
   });
@@ -71,7 +78,7 @@ export async function leadQualificationHistory(
     if (profiles.length !== 1) throw Error("Lead unavailable");
     const phone = profiles[0].customer_phone;
     const [rows] = await db.execute<any[]>(
-      `SELECT u.conversation_id,u.incoming_message_id,m.createdAt,r.opportunity_name,r.readiness,r.revision
+      `SELECT u.conversation_id,u.incoming_message_id,m.createdAt,r.opportunity_name,r.readiness,r.revision,r.fit_review
       FROM ai_conversation_understanding u JOIN conversations c ON c.id=u.conversation_id AND c.merchantId=u.merchant_id
       JOIN customer_profiles p ON p.merchant_id=c.merchantId AND p.customer_phone=c.customerPhone
       JOIN messages m ON m.conversationId=c.id AND m.id=u.incoming_message_id AND m.direction='incoming'
@@ -101,9 +108,12 @@ export async function leadQualificationHistory(
         score.sourceMessageId !== row.incoming_message_id
       )
         throw Error("Lead qualification source changed");
+      const fitReview: FitReview = row.fit_review == null ? [] : fitReviewSchema.parse(
+        typeof row.fit_review === "string" ? JSON.parse(row.fit_review) : row.fit_review);
       history.push({
         conversationId: Number(row.conversation_id),
         recordedAt: new Date(row.createdAt).toISOString(),
+        expiresAt: score.expiresAt ?? qualificationExpiry(new Date(row.createdAt).toISOString(), defaultQualificationPolicy.days),
         score,
         productIds: stored.analysis.productIds,
         review:
@@ -113,6 +123,7 @@ export async function leadQualificationHistory(
                 name: String(row.opportunity_name),
                 readiness: row.readiness == null ? null : Number(row.readiness),
                 revision: Number(row.revision),
+                fitReview,
               },
         evidence: stored.analysis.evidence
           .filter(source => source.messageId === row.incoming_message_id)

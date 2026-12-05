@@ -12,7 +12,8 @@ import {memoryUnderstandingFixture} from '../tests/helpers/memory-understanding-
 import { resolveContextualAgent } from './contextual-agent-routing';
 import { createHash } from 'node:crypto';
 import { budgetAlternativeReply } from './price-negotiation';
-import { leadQualificationHistory } from './lead-qualification-history';
+import { leadQualificationHistory, reviewLeadOpportunity } from './lead-qualification-history';
+import { updateSalesSectorSettings } from './sales-sector-settings';
 import { readReplyCatalog, searchRelevantProducts } from './sari-personality';
 
 describe.skipIf(!process.env.DATABASE_URL)('durable semantic interpretation and hostile context changes', () => {
@@ -65,6 +66,36 @@ describe.skipIf(!process.env.DATABASE_URL)('durable semantic interpretation and 
     await q('UPDATE customer_profiles SET memory_forget_before_message_id=? WHERE id=?',[input.incomingMessageId,profileId]);
     await expect(reviewLeadOpportunity(input.merchantId,users[0],{...correction,expectedRevision:1})).rejects.toThrow();
     expect((await leadQualificationHistory(input.merchantId,profileId)).history).toEqual([]);
+  });
+  it('preserves a dated merchant fit review and stops carrying expired needs into a new opportunity', async()=>{
+    const profileId=Number((await q('INSERT INTO customer_profiles(merchant_id,customer_phone) VALUES(?,?)',[input.merchantId,input.customerPhone])).insertId);
+    const productId=Number((await q("INSERT INTO products(merchantId,name,price,price_unit,currency,stock) VALUES(?,'ترخيص مقطوعة',25000,'minor','SAR',5)",[input.merchantId])).insertId);
+    await updateSalesSectorSettings({merchantId:input.merchantId,actorUserId:users[0],playbookId:'general',expectedRevision:0,
+      detail:{activity:'موسيقى',question:'ما الاستخدام؟',qualificationPolicy:{days:2,required:['rights','timing']}}});
+    await q('UPDATE messages SET createdAt=DATE_SUB(CURRENT_TIMESTAMP,INTERVAL 10 DAY) WHERE conversationId=?',[input.conversationId]);
+    mocks.model.mockImplementationOnce(async messages=>JSON.stringify({...JSON.parse(output(messages)),productIds:[productId]}));
+    const first=(await understandConversation(input))!.analysis;
+    const score=first.qualification!;
+    expect(score.productFit).toMatchObject([{productId,criteria:[{kind:'rights',status:'unknown'},{kind:'timing',status:'unknown'}]}]);
+    const edit={profileId,conversationId:input.conversationId,sourceMessageId:input.incomingMessageId,opportunityName:'ترخيص إذاعي',
+      readiness:50 as const,expectedRevision:0};
+    const rights={productId,kind:'rights' as const,status:'met' as const,note:'ترخيص البث مؤكد بالعقد'};
+    for (const wrong of [{...rights,productId:productId+1},{...rights,kind:'destination' as const}]) {
+      await expect(reviewLeadOpportunity(input.merchantId,users[0],{...edit,fitReview:[wrong]})).rejects.toThrow('outside');
+    }
+    await reviewLeadOpportunity(input.merchantId,users[0],{...edit,fitReview:[rights]});
+    await expect(reviewLeadOpportunity(input.merchantId,users[0],edit)).rejects.toThrow('changed');
+    await reviewLeadOpportunity(input.merchantId,users[0],{...edit,expectedRevision:1});
+    const entry=(await leadQualificationHistory(input.merchantId,profileId)).history[0];
+    expect(entry.review?.fitReview).toEqual([rights]);
+    expect(entry.score).toEqual(score);
+    expect(Date.parse(entry.expiresAt)).toBe(Date.parse(entry.recordedAt)+2*86400000);
+    expect(Date.parse(entry.expiresAt)).toBeLessThan(Date.now());
+    const next=await incoming('استفسار جديد عن منتج مختلف');
+    expect(await understandConversation(next)).not.toBeNull();
+    expect(requestContext(mocks.model.mock.calls.at(-1)![0])).not.toHaveProperty('previousUnderstanding');
+    await reviewLeadOpportunity(input.merchantId,users[0],{...edit,expectedRevision:2,fitReview:[]});
+    expect((await leadQualificationHistory(input.merchantId,profileId)).history.find(h=>h.score.sourceMessageId===input.incomingMessageId)?.review?.fitReview).toEqual([]);
   });
   it('reserves concurrent interpretation once without holding SQL while waiting for AI', async () => {
     let release!: () => void, started!: () => void;
@@ -262,15 +293,22 @@ describe.skipIf(!process.env.DATABASE_URL)('durable semantic interpretation and 
     });
   });
   it('keeps historical seals readable without message timestamps or the optional follow-up field', async () => {
+    const profileId=Number((await q('INSERT INTO customer_profiles(merchant_id,customer_phone) VALUES(?,?)',[input.merchantId,input.customerPhone])).insertId);
     const context = await understandConversation(input); expect(context).not.toBeNull();
     const [row] = await q('SELECT * FROM ai_conversation_understanding WHERE merchant_id=?', [input.merchantId]);
     const decode = (value: any) => typeof value === 'string' ? JSON.parse(value) : value;
     const evidence = decode(row.message_evidence).map(({ id, role, digest }: any) => ({ id, role, digest }));
     // MySQL JSON normalizes key order; historical writers hashed the schema-parsed order.
     const analysis = context!.analysis;
+    analysis.qualification!.policyVersion=1;
+    delete analysis.qualification!.expiresAt;
+    delete analysis.qualification!.productFit;
     expect(analysis).not.toHaveProperty('followup');
     const digest = createHash('sha256').update(JSON.stringify({ source: row.source_digest, context: row.context_digest, evidence, analysis })).digest('hex');
-    await q('UPDATE ai_conversation_understanding SET message_evidence=?,result_digest=? WHERE merchant_id=?', [JSON.stringify(evidence), digest, input.merchantId]);
+    await q('UPDATE ai_conversation_understanding SET result_json=?,message_evidence=?,result_digest=? WHERE merchant_id=?', [JSON.stringify(analysis),JSON.stringify(evidence), digest, input.merchantId]);
     expect((await readStoredUnderstanding((await getPool())!, input))?.analysis).toEqual(context!.analysis);
+    const historical=(await leadQualificationHistory(input.merchantId,profileId)).history[0];
+    expect(Date.parse(historical.expiresAt)-Date.parse(historical.recordedAt)).toBe(30*86400000);
+    expect(historical.score).not.toHaveProperty('expiresAt');
   });
 });

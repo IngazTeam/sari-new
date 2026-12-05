@@ -1,6 +1,8 @@
 import type { ConversationUnderstanding } from "./conversation-understanding-context";
 import type { UnderstandingInput } from "./conversation-understanding";
 import type { ContextualMemoryFact } from "../../shared/customer-memory";
+import { memoryValueSchemas } from "../../shared/customer-memory";
+import { singleAmount, statedCurrency } from "./price-negotiation";
 
 export function resolvedMemoryFacts(
   analysis?: ConversationUnderstanding
@@ -52,5 +54,16 @@ export function validateMemoryFacts(
       )
     )
       throw Error("Unproven preferred name");
+  }
+  // Keep the other observations when a model misreads a plainly stated amount.
+  const current = input.messages.find(m => m.id === input.currentMessageId && m.role === "user");
+  const budget = facts.find(f => f.field === "budget");
+  if (current && budget) {
+    const value = memoryValueSchemas.budget.parse(budget.value);
+    const numeric = singleAmount(current.content);
+    const currency = statedCurrency(current.content);
+    if ((numeric !== null && numeric !== value.amountMinor) || (currency && currency !== value.currency)) {
+      analysis.memoryFacts = facts.filter(f => f !== budget);
+    }
   }
 }

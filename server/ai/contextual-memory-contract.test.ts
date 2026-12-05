@@ -32,6 +32,11 @@ const facts = [
   { field: "qualityFocused" as const, value: true },
   { field: "fastDelivery" as const, value: false },
 ];
+it.each([{amountMinor:50000,currency:'USD'},{amountMinor:90000,currency:'SAR'}])('drops a contradictory budget while keeping other evidence',value=>{
+  const context: UnderstandingInput={...input,messages:[{id:3,role:'user',content:'ناديني أمل، ميزانيتي ٥٠٠ ريال'}]};
+  const raw=memoryUnderstandingFixture(context,[facts[0],{field:'budget',value}]);
+  expect(validateUnderstanding(JSON.stringify(raw),context).memoryFacts?.map(f=>f.field)).toEqual(['preferredName']);
+});
 const parse = (value: unknown) =>
   validateUnderstanding(JSON.stringify(value), input);
 describe("grounded contextual customer memory contract", () => {

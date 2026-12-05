@@ -3,6 +3,7 @@ import { closeDb, getPool } from '../db/connection';
 import { createDisposableMerchant, cleanupDisposableMerchants } from '../tests/helpers/disposable-merchant';
 import { getSalesSectorSettings, updateSalesSectorSettings } from './sales-sector-settings';
 import { buildSalesTurnPolicy } from './sales-turn-policy';
+import { getProductsByMerchantId } from '../db';
 import { refreshMerchantLeadScores } from './lead-scoring-engine';
 import { researchSalesProductEvidence } from './public-product-evidence';
 import type { ConversationUnderstanding } from './conversation-understanding-context';
@@ -15,11 +16,60 @@ describe.skipIf(!process.env.DATABASE_URL)('tenant sales guide runtime configura
   it('starts with a general guide without assuming the merchant has one of three sectors', async () => {
     expect(await getSalesSectorSettings(owner.merchantId)).toMatchObject({ revision: 0, playbook: { id: 'general' } });
   });
+  it('limits pending-review prices to an exact name in the owning store and exposes ambiguity',async()=>{
+    const other=await createDisposableMerchant('price-lookup-other');
+    try {
+      const db=(await getPool())!;
+      const add=(merchant:number,name:string,label:string)=>db.execute(
+        "INSERT INTO products(merchantId,name,nameAr,price,price_unit,currency,stock) VALUES(?,?,?,27500,'minor','SAR',2)",[merchant,name,label]);
+      await add(owner.merchantId,'Daily amber','العنبر اليومي');
+      await add(owner.merchantId,'Reserve','العنبر اليومي المركز');
+      await add(other.merchantId,'Other','العنبر اليومي');
+      const read=()=>getProductsByMerchantId(owner.merchantId,{exactName:'العنبر اليومي',limit:2});
+      expect((await read()).map(p=>p.name)).toEqual(['Daily amber']);
+      await add(owner.merchantId,'Daily refill','العنبر اليومي');
+      expect(await read()).toHaveLength(2);
+    } finally { await cleanupDisposableMerchants([other.userId]); }
+  });
+  it('preserves the qualification policy on an older settings edit and supports an explicit reset',async()=>{
+    const detail={activity:'خياطة',question:'ما المقاس؟'};
+    const save=(expectedRevision:number,value:Parameters<typeof updateSalesSectorSettings>[0]['detail'])=>updateSalesSectorSettings({
+      merchantId:owner.merchantId,actorUserId:owner.userId,playbookId:'general',detail:value,expectedRevision});
+    await save(0,{...detail,qualificationPolicy:{days:5,required:['timing']}});
+    expect((await save(1,{...detail,question:'متى موعد المناسبة؟'})).detail?.qualificationPolicy).toEqual({days:5,required:['timing']});
+    expect((await save(2,{...detail,qualificationPolicy:{days:30,required:[]}})).detail?.qualificationPolicy).toEqual({days:30,required:[]});
+  });
+  it('keeps USD amounts and orders outside the numerator and denominator of SAR order value',async()=>{
+    const db=(await getPool())!;
+    const phone='966500000081';
+    await db.execute('INSERT INTO customer_profiles(merchant_id,customer_phone) VALUES(?,?)',[owner.merchantId,phone]);
+    const order=async(currency:string,amount:number)=>db.execute(`INSERT INTO orders(merchantId,customerPhone,customerName,items,totalAmount,currency,payment_status)
+      VALUES(?,?,'Fixture','[]',?,?,'paid')`,[owner.merchantId,phone,amount,currency]);
+    await order('USD',490000);
+    const power=async()=>{
+      await refreshMerchantLeadScores(owner.merchantId);
+      const [rows]=await db.execute<any[]>('SELECT purchasing_power FROM customer_profiles WHERE merchant_id=? AND customer_phone=?',[owner.merchantId,phone]);
+      return rows[0].purchasing_power;
+    };
+    expect(await power()).toBe('mid');
+    await order('SAR',60000);
+    expect(await power()).toBe('premium');
+  });
   it('serializes initial competing changes and rejects stale revisions', async () => {
     const result = await Promise.allSettled([update('training'), update('store')]);
     expect(result.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     await expect(update('recruitment')).rejects.toThrow('changed');
     expect((await getSalesSectorSettings(owner.merchantId)).revision).toBe(1);
+  });
+  it('resumes daily scoring from unprocessed profiles and prevents older runs from overwriting newer scores',async()=>{
+    const db=(await getPool())!;
+    const start=new Date('2026-10-12T00:00:00Z'), now=new Date('2026-10-12T10:00:00Z');
+    const phones=['966500000091','966500000092','966500000093'];
+    for(const phone of phones) await db.execute('INSERT INTO customer_profiles(merchant_id,customer_phone) VALUES(?,?)',[owner.merchantId,phone]);
+    await db.execute('UPDATE customer_profiles SET last_scored_at=? WHERE merchant_id=? AND customer_phone=?',[now,owner.merchantId,phones[0]]);
+    expect((await refreshMerchantLeadScores(owner.merchantId,now,start)).totalScored).toBe(2);
+    expect((await refreshMerchantLeadScores(owner.merchantId,now,start)).totalScored).toBe(0);
+    expect((await refreshMerchantLeadScores(owner.merchantId,start)).totalScored).toBe(0);
   });
   it('loads the new guide on the next interaction and preserves actor provenance', async () => {
     await update('training'); const current = await getSalesSectorSettings(owner.merchantId);

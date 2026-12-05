@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { trpc } from '@/lib/trpc';
 import { Button } from '@/components/ui/button';
 import { salesVoiceDialect } from '@shared/sales-sector-playbooks';
+import { defaultQualificationPolicy, fitCriterion, qualificationPolicy, type FitCriterion } from '@shared/opportunity-qualification';
+import { opportunityFitLabels } from './OpportunityFitLabels';
 
 export function SalesSectorSettings() {
   const { t } = useTranslation();
@@ -15,6 +17,8 @@ export function SalesSectorSettings() {
   const [country, setCountry] = useState('');
   const [category, setCategory] = useState('');
   const [cycle, setCycle] = useState('');
+  const [validDays, setValidDays] = useState(String(defaultQualificationPolicy.days));
+  const [required, setRequired] = useState<FitCriterion[]>([]);
   const mutation = trpc.sariBrain.updateSalesSector.useMutation({ onSuccess: () => { void query.refetch(); } });
   useEffect(() => { if (query.data) {
     setSelected(query.data.playbook.id);
@@ -25,12 +29,21 @@ export function SalesSectorSettings() {
     setCountry(query.data.detail?.market?.country ?? '');
     setCategory(query.data.detail?.replenishment?.category ?? '');
     setCycle(String(query.data.detail?.replenishment?.days ?? ''));
+    const policy = query.data.detail?.qualificationPolicy ?? defaultQualificationPolicy;
+    setValidDays(String(policy.days));
+    setRequired(policy.required);
   } }, [query.data?.merchantId, query.data?.revision]);
   const market = city.trim() && country.trim() ? {city:city.trim(),country:country.trim()} : undefined;
   const replenishment = category.trim() && cycle ? { category: category.trim(), days: Number(cycle) } : undefined;
   const invalidCycle = Boolean(category.trim()) !== Boolean(cycle) || Boolean(replenishment && (!Number.isInteger(replenishment.days) || replenishment.days < 1 || replenishment.days > 1095));
-  const detail = activity.trim() && question.trim() ? { activity: activity.trim(), question: question.trim(), market, replenishment } : null;
+  const fitLabels = opportunityFitLabels(t);
+  const proposedPolicy = qualificationPolicy.safeParse({ days: Number(validDays), required });
+  const savedPolicy = query.data?.detail?.qualificationPolicy ?? defaultQualificationPolicy;
+  const customPolicy = Number(validDays) !== defaultQualificationPolicy.days || required.length > 0;
+  const detail = activity.trim() && question.trim() ? { activity: activity.trim(), question: question.trim(), market, replenishment,
+    qualificationPolicy: (customPolicy || query.data?.detail?.qualificationPolicy) && proposedPolicy.success ? proposedPolicy.data : undefined } : null;
   const dirty = selected !== query.data?.playbook.id || activity.trim() !== (query.data?.detail?.activity ?? '')
+    || Number(validDays) !== savedPolicy.days || fitCriterion.options.some(key => required.includes(key) !== savedPolicy.required.includes(key))
     || question.trim() !== (query.data?.detail?.question ?? '') || voice !== (query.data?.voiceDialect ?? '')
     || city.trim() !== (query.data?.detail?.market?.city ?? '') || country.trim() !== (query.data?.detail?.market?.country ?? '')
     || category.trim() !== (query.data?.detail?.replenishment?.category ?? '') || cycle !== String(query.data?.detail?.replenishment?.days ?? '');
@@ -59,6 +72,14 @@ export function SalesSectorSettings() {
         disabled={!query.data.canManage || mutation.isPending} maxLength={100} value={category} onChange={e => setCategory(e.target.value)} /></label>
       <label className="block text-sm">{t('merchantUx.salesSector.replenishmentDays')}<input className="min-h-11 w-full rounded-md border bg-background px-3"
         type="number" min={1} max={1095} disabled={!query.data.canManage || mutation.isPending} value={cycle} onChange={e => setCycle(e.target.value)} /></label>
+      <label className="block text-sm">{t('merchantUx.salesSector.fitValidity')}
+        <input type="number" min={1} max={365} className="min-h-11 w-full rounded-md border bg-background px-3"
+          value={validDays} disabled={!query.data.canManage || mutation.isPending} onChange={e => setValidDays(e.target.value)} /></label>
+      <fieldset disabled={!query.data.canManage || mutation.isPending}><legend>{t('merchantUx.salesSector.fitRequired')}</legend>
+        {fitCriterion.options.map(key => <label key={key} className="me-4 inline-flex min-h-11 items-center gap-1">
+          <input type="checkbox" checked={required.includes(key)} onChange={e => setRequired(e.target.checked
+            ? [...required, key] : required.filter(item => item !== key))} />{fitLabels[key]}</label>)}
+      </fieldset>
       <p className="text-sm">{t('merchantUx.salesSector.marketConsent')}</p>
       <label className="block text-sm">{t('merchantUx.salesSector.marketCity')}<input className="min-h-11 w-full rounded-md border bg-background px-3"
         disabled={!query.data.canManage || mutation.isPending} maxLength={64} value={city} onChange={e=>{setCity(e.target.value); mutation.reset();}} /></label>
@@ -80,7 +101,7 @@ export function SalesSectorSettings() {
           {query.data.playbook.recommendation.map((r, i) => <li key={i}>{r}</li>)}
         </ul>
       </details>
-      {query.data.canManage ? <Button className="h-auto min-h-11 whitespace-normal" disabled={!dirty || invalidCycle || Boolean(activity.trim()) !== Boolean(question.trim()) || Boolean(city.trim()) !== Boolean(country.trim()) || Boolean((replenishment || market) && !detail) || mutation.isPending}
+      {query.data.canManage ? <Button className="h-auto min-h-11 whitespace-normal" disabled={!dirty || invalidCycle || !proposedPolicy.success || Boolean(activity.trim()) !== Boolean(question.trim()) || Boolean(city.trim()) !== Boolean(country.trim()) || Boolean((customPolicy || replenishment || market) && !detail) || mutation.isPending}
         onClick={() => mutation.mutate({ playbookId: selected, expectedRevision: query.data.revision, detail, voiceDialect: voice ? salesVoiceDialect.parse(voice) : null })}>
         {mutation.isPending ? t('merchantUx.salesSector.saving') : t('merchantUx.salesSector.save')}
       </Button> : <p className="text-sm">{t('merchantUx.salesSector.readOnly')}</p>}

@@ -1,4 +1,4 @@
-import type { PoolConnection } from 'mysql2/promise';
+import type { PoolConnection, ResultSetHeader } from 'mysql2/promise';
 import { getPool } from '../db';
 import { logError } from '../_core/logger';
 import { normalizeCampaignPhone } from '../automation/campaign-guard';
@@ -187,23 +187,13 @@ function classifyPurchasingPower(input: LeadScoringInput): PurchasingPowerTier {
     : verifiedPurchases > 0
       ? totalSpent / verifiedPurchases
       : totalSpent;
-  const prefs = input.preferences || {};
-
   if (totalSpent >= 3000 || aov >= 1500 || verifiedPurchases >= 8 || input.customerTier === 'vip') {
     return 'vip';
   }
-  if (
-    totalSpent >= 1000
-    || aov >= 500
-    || (Boolean(prefs.prefersQuality) && !Boolean(prefs.priceConscious))
-  ) {
+  if (totalSpent >= 1000 || aov >= 500) {
     return 'premium';
   }
-  if (
-    Boolean(prefs.priceConscious)
-    || input.lastObjection === 'price'
-    || (verifiedPurchases > 0 && aov > 0 && aov < 150)
-  ) {
+  if (verifiedPurchases > 0 && aov > 0 && aov < 150) {
     return 'budget';
   }
   return 'mid';
@@ -266,10 +256,7 @@ export function computeCustomerLeadMetrics(input: LeadScoringInput): ComputedLea
   if (primaryInterests.length > 0) interestRaw += 5;
   const interestScore = clamp100(interestRaw);
 
-  let propensityRaw = interestScore * 0.45 + recencyScore * 0.30 + Math.min(100, verifiedPurchases * 20) * 0.25;
-  if ((input.lastObjection === 'price' || input.lastObjection === 'quality') && verifiedPurchases === 0) {
-    propensityRaw -= 15;
-  }
+  const propensityRaw = interestScore * 0.45 + recencyScore * 0.30 + Math.min(100, verifiedPurchases * 20) * 0.25;
   const purchasePropensity = clamp100(propensityRaw);
 
   const leadScore = clamp100(interestScore * 0.40 + recencyScore * 0.35 + purchasePropensity * 0.25);
@@ -283,7 +270,7 @@ export function computeCustomerLeadMetrics(input: LeadScoringInput): ComputedLea
     segmentTag = 'dormant_winback';
   } else if (verifiedPurchases > 0 && (purchasingPower === 'vip' || (verifiedPurchases >= 3 && recencyScore >= 40))) {
     segmentTag = 'vip_repeat';
-  } else if (purchasingPower === 'budget' || Boolean(prefs.priceConscious) || input.lastObjection === 'price') {
+  } else if (purchasingPower === 'budget' || Boolean(prefs.priceConscious)) {
     segmentTag = 'price_sensitive';
   } else if (verifiedPurchases >= 1 && recencyScore >= 40 && leadScore < 75) {
     segmentTag = 'post_purchase_upsell';
@@ -329,7 +316,7 @@ function safeJsonParse<T>(val: unknown, fallback: T): T {
   }
 }
 
-export async function refreshMerchantLeadScores(merchantId: number, now: Date = new Date()) {
+export async function refreshMerchantLeadScores(merchantId: number, now: Date = new Date(), dueSince?: Date) {
   const pool = await getPool();
   if (!pool) {
     return {
@@ -345,12 +332,13 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
     const [profileRows] = await pool.execute(
     `SELECT id, customer_phone, preferences, pain_points, purchase_history,
             total_spent, total_conversations, sentiment_avg, customer_tier,
-            last_objection, verified_purchase_count, last_seen_at
+            last_objection, verified_purchase_count, last_seen_at, memory_version, memory_forget_before_message_id
        FROM customer_profiles
       WHERE merchant_id = ? AND id > ?
+        ${dueSince ? 'AND (last_scored_at IS NULL OR last_scored_at < ?)' : ''}
       ORDER BY id
       LIMIT 1000`,
-      [merchantId, afterId]);
+      dueSince ? [merchantId, afterId, dueSince] : [merchantId, afterId]);
     return Array.isArray(profileRows) ? profileRows as any[] : [];
   };
   let profiles = await readProfiles(0);
@@ -396,13 +384,14 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
   }
 
   const [orderRows] = await pool.execute(
-    `SELECT customerPhone, COUNT(*) AS orderCount, COALESCE(SUM(totalAmount), 0) AS sumAmount
+    `SELECT customerPhone, COUNT(*) AS orderCount, COUNT(CASE WHEN currency='SAR' THEN 1 END) AS sarOrderCount,
+       SUM(CASE WHEN currency='SAR' THEN totalAmount ELSE 0 END) AS sarAmountMinor
        FROM orders
       WHERE merchantId = ? AND payment_status = 'paid' AND status <> 'cancelled' AND createdAt <= ?
       GROUP BY customerPhone`,
     [merchantId, now],
   );
-  const orderStats = new Map<string, { count: number; totalMajor: number }>();
+  const orderStats = new Map<string, { count: number; sarCount: number; totalMajor: number }>();
   const [openRows]=await pool.execute(`SELECT DISTINCT o.customerPhone FROM orders o WHERE o.merchantId=? AND o.createdAt<=? AND
     ((o.status IN ('pending','processing','shipped') AND o.payment_status='unpaid') OR EXISTS (
       SELECT 1 FROM order_payments pay JOIN payment_refunds r ON r.payment_id=pay.id AND r.merchant_id=pay.merchant_id
@@ -436,16 +425,17 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
     const rawPhone = String(row.customerPhone || '');
     const key = normalizeCampaignPhone(rawPhone) || rawPhone;
     if (!key) continue;
-    // orders.totalAmount is stored in minor units (halalas); convert to major SAR units
-    const prev = orderStats.get(key) || { count: 0, totalMajor: 0 };
+    // All paid orders count toward repeat business. Monetary thresholds are denominated in SAR.
+    const prev = orderStats.get(key) || { count: 0, sarCount: 0, totalMajor: 0 };
     orderStats.set(key, {
       count: prev.count + Number(row.orderCount || 0),
-      totalMajor: prev.totalMajor + Number(row.sumAmount || 0) / 100,
+      sarCount: prev.sarCount + Number(row.sarOrderCount || 0),
+      totalMajor: prev.totalMajor + Number(row.sarAmountMinor || 0) / 100,
     });
   }
 
   const [msgRows] = await pool.execute(
-    `SELECT c.customerPhone, m.direction, m.createdAt
+    `SELECT c.customerPhone, m.id, m.direction, m.createdAt
        FROM messages m
        INNER JOIN conversations c ON c.id = m.conversationId
       WHERE c.merchantId = ?
@@ -453,13 +443,14 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
       LIMIT 10000`,
     [merchantId],
   );
-  const msgsByPhone = new Map<string, TimingMessageSample[]>();
+  const msgsByPhone = new Map<string, (TimingMessageSample & {id:number})[]>();
   for (const row of Array.isArray(msgRows) ? (msgRows as any[]) : []) {
     const rawPhone = String(row.customerPhone || '');
     const key = normalizeCampaignPhone(rawPhone) || rawPhone;
     if (!key) continue;
     const list = msgsByPhone.get(key) || [];
     list.push({
+      id: Number(row.id),
       direction: row.direction === 'outgoing' ? 'outgoing' : 'incoming',
       createdAt: row.createdAt,
     });
@@ -486,11 +477,13 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
       || optedOutPhones.has(canonicalPhone)
       || (digitsOnly ? optedOutPhones.has(digitsOnly) : false);
     const ord = orderStats.get(canonicalPhone) || orderStats.get(phone);
-    const timing = computeResponseTimingMetrics(msgsByPhone.get(canonicalPhone) || msgsByPhone.get(phone) || []);
+    const cutoff = Number(row.memory_forget_before_message_id || 0);
+    const samples = msgsByPhone.get(canonicalPhone) || msgsByPhone.get(phone) || [];
+    const timing = computeResponseTimingMetrics(cutoff ? samples.filter(m => m.id > cutoff) : samples);
 
     const verifiedPurchaseCount = Math.max(Number(row.verified_purchase_count || 0), ord?.count || 0);
     const totalSpent = Math.max(Number(row.total_spent || 0), ord?.totalMajor || 0);
-    const avgOrderValue = ord && ord.count > 0 ? ord.totalMajor / ord.count : null;
+    const avgOrderValue = ord && ord.sarCount > 0 ? ord.totalMajor / ord.sarCount : null;
 
     const metrics = computeCustomerLeadMetrics({
       totalSpent,
@@ -505,21 +498,14 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
       now,
       preferences: safeJsonParse(row.preferences, {}),
       painPoints: safeJsonParse(row.pain_points, []),
-      purchaseHistory: safeJsonParse(row.purchase_history, []),
+      purchaseHistory: cutoff ? [] : safeJsonParse(row.purchase_history, []),
       avgResponseDelaySec: timing.avgResponseDelaySec,
       preferredContactHour: timing.preferredContactHour,
       isOptedOut,
       avgOrderValue,
     });
 
-    gradeCounts[metrics.leadGrade] += 1;
-    totalScored++;
-    segmentCounts[metrics.segmentTag] = (segmentCounts[metrics.segmentTag] || 0) + 1;
-    if (metrics.avgResponseDelaySec !== null && !isOptedOut) {
-      delaySamples.push(metrics.avgResponseDelaySec);
-    }
-
-    await pool.execute(
+    const [updated] = await pool.execute<ResultSetHeader>(
       `UPDATE customer_profiles
           SET lead_score = ?,
               lead_grade = ?,
@@ -533,7 +519,8 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
               segment_tag = ?,
               next_best_action = ?,
               last_scored_at = ?
-        WHERE id = ? AND merchant_id = ?`,
+        WHERE id = ? AND merchant_id = ? AND memory_version = ?
+          AND (last_scored_at IS NULL OR last_scored_at <= ?)`,
       [
         metrics.leadScore,
         metrics.leadGrade,
@@ -549,8 +536,15 @@ export async function refreshMerchantLeadScores(merchantId: number, now: Date = 
         now,
         Number(row.id),
         merchantId,
+        row.memory_version,
+        now,
       ],
     );
+    if (!updated.affectedRows) continue;
+    gradeCounts[metrics.leadGrade] += 1;
+    totalScored++;
+    segmentCounts[metrics.segmentTag] = (segmentCounts[metrics.segmentTag] || 0) + 1;
+    if (metrics.avgResponseDelaySec !== null && !isOptedOut) delaySamples.push(metrics.avgResponseDelaySec);
   }
 
   const avgResponseDelaySec = delaySamples.length > 0
@@ -985,6 +979,9 @@ export async function runDailyLeadIntelligenceJob(): Promise<{ merchantsProcesse
 
     let processed = 0;
     let afterId = 0;
+    const now = new Date();
+    const dayStart = new Date(now);
+    dayStart.setUTCHours(0,0,0,0);
     for (;;) {
       const [merchants] = await pool.execute<any[]>(
         'SELECT DISTINCT merchant_id AS merchantId FROM customer_profiles WHERE merchant_id > ? ORDER BY merchant_id LIMIT 1000', [afterId]);
@@ -993,7 +990,7 @@ export async function runDailyLeadIntelligenceJob(): Promise<{ merchantsProcesse
         if (!Number.isSafeInteger(merchantId) || merchantId <= afterId) throw Error('Invalid merchant cursor');
         afterId = merchantId;
         try {
-          await refreshMerchantLeadScores(merchantId);
+          await refreshMerchantLeadScores(merchantId, now, dayStart);
           await generateMerchantCampaignProposals(merchantId);
           processed += 1;
         } catch (err) {

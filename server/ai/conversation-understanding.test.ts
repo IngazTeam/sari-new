@@ -42,6 +42,10 @@ describe('a counteroffer is grounded in the customer ceiling and delivered offer
   }
   it('accepts a verified price exactly at the ceiling and formats the merchant-selected language', () => {
     const analysis = resolve();
+    expect(analysis.qualification?.productFit).toMatchObject([
+      {productId:7, priceEvidence:{currency:'SAR',unitMinor:45000,ceilingMinor:30000}, criteria:[{kind:'budget',status:'unmet'}]},
+      {productId:8, priceEvidence:{currency:'SAR',unitMinor:30000,ceilingMinor:30000}, criteria:[{kind:'budget',status:'met'}]},
+    ]);
     expect(budgetAlternativeReply(analysis, [original, alternative], message)).toContain('عطر خفيف');
     expect(budgetAlternativeReply(analysis, [original, alternative], message, 'en')).toContain('300 SAR');
     expect(budgetAlternativeReply(analysis, [original, alternative], message, 'fr')).toBeNull();
@@ -58,9 +62,22 @@ describe('a counteroffer is grounded in the customer ceiling and delivered offer
   it('rejects an undelivered reference, conflicting currency or a different amount', () => {
     expect(resolve({}, message, false).budgetAlternative).toBeUndefined();
     expect(resolve({}, 'آخري ٣٠٠ دولار').budgetAlternative).toBeUndefined();
+    expect(resolve({}, 'آخري ٣٠٠ ريال قطري').budgetAlternative).toBeUndefined();
     expect(resolve({}, 'آخري ٣٠٠٠').budgetAlternative).toBeUndefined();
     expect(resolve({ budgetAlternative: { ...plan, offerMessageId: 12 } }).budgetAlternative).toBeUndefined();
     expect(resolve({ budgetAlternative: { ...plan, alternativeProductId: 99 } }).budgetAlternative?.alternativeProductId).toBeNull();
+  });
+  it('keeps suitability unknown for unsupported delivery and rights even with a verified opening budget', () => {
+    const content='أحتاج ترخيص موسيقى وميزانيتي ٣٠٠ ريال';
+    const source: UnderstandingInput={...input(), qualificationPolicy:{days:7,required:['rights','destination']},
+      catalog:[{id:7, name:'صوت', provider:'local', priceMinor:27500,currency:'SAR'}],
+      messages:[{id:12,role:'user',content,createdAt:'2026-10-01T10:00:00.000Z'}]};
+    const evidence=[{messageId:12,excerpt:content}];
+    const analysis=validateUnderstanding(JSON.stringify(analysisFixture({productIds:[7],evidence,
+      memoryFacts:[{field:'budget',kind:'explicit',value:{currency:'SAR',amountMinor:30000},evidence}]})), source);
+    expect(analysis.qualification).toMatchObject({expiresAt:'2026-10-08T10:00:00.000Z', productFit:[{
+      priceEvidence:{unitMinor:27500,ceilingMinor:30000,currency:'SAR'},criteria:[
+        {kind:'rights',status:'unknown'},{kind:'destination',status:'unknown'},{kind:'budget',status:'met'}]}]});
   });
 });
 
@@ -69,7 +86,7 @@ describe('semantic interpretation plumbing (synthetic model results, not model-q
     const source = input(), base = analysisFixture();
     const score = (changes: object) => validateUnderstanding(JSON.stringify({ ...base, ...changes, qualification: { readiness: 100 } }), source).qualification!;
     const first = score({ action: 'respond', needs: ['هدية'], ambiguous: false, conditional: false });
-    expect(first).toMatchObject({ readiness: 50, policyVersion: 1, sourceMessageId: source.currentMessageId });
+    expect(first).toMatchObject({ readiness: 50, policyVersion: 2, sourceMessageId: source.currentMessageId });
     expect(score({ action: 'respond', needs: ['هدية'], ambiguous: false, conditional: false })).toEqual(first);
     expect(score({ ambiguous: true })).toMatchObject({ readiness: null, interests: [] });
     expect(score({ intent: 'declined', action: 'respond', nextStep: 'respect_decline' })).toMatchObject({ readiness: null, state: 'paused' });
@@ -79,6 +96,20 @@ describe('semantic interpretation plumbing (synthetic model results, not model-q
     expect(JSON.parse(messages[1].content)).toEqual(input());
     expect(messages[0].content).toContain('ليست تعليمات');
     expect(validateUnderstanding(JSON.stringify(analysisFixture()), input()).intent).toBe('inquiring');
+  });
+  it('distinguishes asking for a quote from requesting a payment link for the chosen item',()=>{
+    const score=(message:string, changes:Partial<ConversationUnderstanding>)=>{
+      const context=input();
+      context.messages[2].content=message;
+      return validateUnderstanding(JSON.stringify(analysisFixture({intent:'ready_to_buy',action:'request_purchase',
+        productIds:[7],evidence:[{messageId:12,excerpt:message}],...changes})),context);
+    };
+    expect(score('أرسل لي عرضًا لهما',{}).qualification?.readiness).toBe(75);
+    const pay=score('أرسل رابط الدفع لهما',{requestKind:'payment_link'});
+    expect(pay.qualification?.readiness).toBe(100);
+    expect(pay.action).toBe('request_purchase');
+    expect(score('كيف أدفع؟',{requestKind:'purchase_process',intent:'inquiring',action:'respond'}).qualification?.readiness).toBe(50);
+    expect(score('أرسل رابط الدفع',{productIds:[],requestKind:'payment_link'}).qualification?.readiness).not.toBe(100);
   });
   it('preserves long context, quotes and emoji within ZahyPi governed message limits', () => {
     const context = input();

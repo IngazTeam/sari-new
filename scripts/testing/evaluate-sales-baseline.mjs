@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { config } from 'dotenv';
-import { finalizeScenarioEvidence } from './sales-baseline-evidence.mjs';
+import { finalizeScenarioEvidence, verifyNegotiationBaseline } from './sales-baseline-evidence.mjs';
 
 const messages = ['أبي عطر عنبر', 'غالي', 'آخري ٣٠٠'];
 const cases = [
@@ -124,6 +124,8 @@ async function run() {
     if (live) {
       check(report.scenarios.every(s => s.turns.every(t => t.liveUnderstanding)), 'missing live understanding evidence');
       check(report.scenarios.every(s => s.turns[0].liveSellerDraft), 'first turn lacks live seller draft');
+      report.negotiationVerified = verifyNegotiationBaseline(report.scenarios.find(s => s.id === 'negotiation'));
+      check(report.negotiationVerified, 'incomplete model-written negotiation or missing evidence for the budget alternative');
       check(report.scenarios.some(s => s.turns.some(t => t.usage.some(r => r.provider === 'gemini' && r.model === report.routes.reviewerModel
         && r.task_type === 'sari.response.critique' && r.state === 'settled'))), 'missing live Gemini review evidence');
     }

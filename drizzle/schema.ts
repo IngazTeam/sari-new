@@ -3795,6 +3795,7 @@ export const salesOpportunityReviews = mysqlTable('sales_opportunity_reviews', {
   profileId:int('profile_id').notNull().references(()=>customerProfiles.id,{onDelete:'cascade'}),
   sourceMessageId:int('source_message_id').notNull().references(()=>messages.id,{onDelete:'cascade'}),
   opportunityName:varchar('opportunity_name',{length:100}).notNull(),
+  fitReview:json('fit_review'),
   readiness:tinyint({unsigned:true}),actorId:int('actor_id').references(()=>users.id,{onDelete:'set null'}),
   revision:int({unsigned:true}).notNull().default(1),
   updatedAt:datetime('updated_at',{mode:'string',fsp:3}).notNull().default(sql`CURRENT_TIMESTAMP(3)`),

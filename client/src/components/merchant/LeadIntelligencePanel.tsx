@@ -1,4 +1,5 @@
 import { SEGMENT_LABELS } from '@/locales/lead-segments';
+import { QualificationHistory } from './QualificationHistory';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -53,41 +54,6 @@ const POWER_LABELS: Record<string, { ar: string; en: string }> = {
   mid: { ar: 'متوسطة', en: 'Mid' },
   budget: { ar: 'اقتصادية', en: 'Budget' },
 };
-
-function QualificationHistory({profileId,merchantId}:{profileId:number;merchantId:number}) {
-  const {t,i18n}=useTranslation();
-  const query=trpc.sariBrain.leadQualificationHistory.useQuery({profileId},{retry:false});
-  const [editing,setEditing]=useState<number|null>(null);
-  const [name,setName]=useState(''),[level,setLevel]=useState('');
-  const save=trpc.sariBrain.reviewLeadOpportunity.useMutation({onSuccess:()=>{setEditing(null);void query.refetch();}});
-  const history=query.data?.merchantId===merchantId && query.data.profileId===profileId ? query.data.history : undefined;
-  if (query.isError) return <p role="alert">{t('merchantUx.salesSector.qualificationError')}</p>;
-  if (!history) return <p role="status">{t('merchantUx.salesSector.qualificationLoading')}</p>;
-  return <>{!history.length && <p>{t('merchantUx.salesSector.qualificationEmpty')}</p>}
-  <ol className="space-y-2">{history.map(entry=><li key={entry.score.sourceMessageId}>
-    <time dateTime={entry.recordedAt}>{new Date(entry.recordedAt).toLocaleDateString(i18n.language)}</time>
-    <span> · {entry.score.state==='paused'?t('merchantUx.salesSector.qualificationPaused'):
-      entry.score.readiness===null?t('merchantUx.salesSector.qualificationUnknown'):t('merchantUx.salesSector.qualificationReadiness',{score:entry.score.readiness})}</span>
-    {entry.score.interests.map(interest=><div key={interest.need}>{interest.need} ({interest.level}/3)</div>)}
-    {entry.evidence.map((excerpt,index)=><q className="block" key={index}>{excerpt}</q>)}
-    {entry.productIds.length>0 && <p>{t('merchantUx.salesSector.opportunityProducts',{ids:entry.productIds.join(', ')})}</p>}
-    {entry.review && <p>{entry.review.name} · {entry.review.readiness===null?t('merchantUx.salesSector.qualificationUnknown'):t('merchantUx.salesSector.qualificationReadiness',{score:entry.review.readiness})}</p>}
-    {query.data?.canReview && (editing===entry.score.sourceMessageId
-      ? <form className="space-y-2" onSubmit={event=>{event.preventDefault();save.mutate({profileId,conversationId:entry.conversationId,sourceMessageId:entry.score.sourceMessageId,
-          opportunityName:name.trim(),readiness:level ? Number(level) as 25|50|75|100 : null,expectedRevision:entry.review?.revision ?? 0});}}>
-          <label className="block">{t('merchantUx.salesSector.opportunityName')}<input required maxLength={100} value={name} onChange={e=>setName(e.target.value)} /></label>
-          <label className="block">{t('merchantUx.salesSector.opportunityStage')}<select value={level} onChange={e=>setLevel(e.target.value)}>
-            <option value="">{t('merchantUx.salesSector.qualificationUnknown')}</option>{[25,50,75,100].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
-          <button type="submit" disabled={!name.trim()||save.isPending}>{t('merchantUx.salesSector.save')}</button>
-          {save.isError && <p role="alert">{t('merchantUx.salesSector.qualificationError')}</p>}
-        </form>
-      : <button type="button" className="underline" onClick={()=>{setEditing(entry.score.sourceMessageId);setName(entry.review?.name ?? '');setLevel(String((entry.review?entry.review.readiness:entry.score.readiness) ?? ''));save.reset();}}>{t('merchantUx.salesSector.opportunityReview')}</button>)}
-  </li>)}</ol>
-  {Boolean(query.data?.gifts.length) && <div className="space-y-1">
-    {query.data!.gifts.map(g=><p key={g.id}>{t('merchantUx.salesSector.eligibleGift',{name:i18n.language?.startsWith('ar')?g.nameAr:g.name,points:g.points})}</p>)}
-    <a className="underline" href="/merchant/loyalty/rewards">{t('merchantUx.salesSector.reviewGifts')}</a>
-  </div>}</>;
-}
 
 export function LeadIntelligencePanel() {
   const { i18n,t } = useTranslation();
@@ -195,6 +161,8 @@ export function LeadIntelligencePanel() {
       </div>
 
       {/* KPI Summary Cards */}
+      {data && <p className="text-sm text-muted-foreground">{t('merchantUx.salesSector.scoreCoverage',{
+        scored:data.scoredToday,total:data.totalProfiles})}</p>}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">

@@ -28,6 +28,18 @@ const analysis = {
     amountText: "٣٠٠",
   },
 } as ConversationUnderstanding;
+it.each(['ar', 'en'])('keeps the ceiling and withholds a stale offer on a failed final read (%s)', async language => {
+  const result = await generateSalesDraft({
+    analysis, products: merchantCatalog, customer: 'آخري ٣٠٠', language,
+    messages: [{ role: 'user', content: 'آخري ٣٠٠' }],
+    generate: async () => 'عنبر يومي بسعر ٢٧٥ ريال بدل عنبر مركز. يناسبك؟',
+    refresh: async () => { throw Error('Catalog read failed'); },
+  });
+  expect(result).toMatchObject({ source: 'guardrail', negotiated: true });
+  expect(result.text).toMatch(/٣٠٠|300/);
+  expect(result.text).not.toMatch(/عنبر|٢٧٥|275/);
+  expect(result.text).toContain(language === 'ar' ? 'ما تأكدت' : "couldn't verify");
+});
 it.each(["sold out", "new price", "model unavailable"])(
   "rereads the catalog after drafting when %s",
   async change => {

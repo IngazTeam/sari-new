@@ -386,9 +386,9 @@ describe('Phase 3B — 10/10 Multi-Persona, Negotiation, Critic/Validator, Follo
       isGoldenHour: false,
     });
     expect(direct.mode).toBe('direct_close');
-    expect(direct.prompt).toContain('مدى');
-    expect(direct.prompt).toContain('Apple Pay');
-    expect(direct.prompt).toContain('COD');
+    expect(direct.prompt).toContain('فاتورته أو إعدادات التاجر');
+    expect(direct.prompt).toContain('إذا نصّت عليها سياسة التاجر');
+    expect(direct.prompt).not.toMatch(/يضمن تأكيداً فورياً|Apple Pay|COD/);
   });
 
   // 6. Warm multi-persona handoff & candidate stageAffinity hints

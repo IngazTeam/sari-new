@@ -7,7 +7,7 @@ import { withConversationUnderstanding, currentConversationUnderstanding, hasCon
 import { conversationHandoffSummary, handoffPrompt } from './conversation-handoff';
 import { reviewSalesResponse } from './review-sales-response';
 import { researchSalesProductEvidence,productEvidencePrompt,productReviewFacts } from './public-product-evidence';
-import { generateSalesDraft, negotiationProductIds } from './price-negotiation';
+import { budgetAlternativeReply, generateSalesDraft, negotiationProductIds } from './price-negotiation';
 import { buildSalesReplyMessages, CONTEXTUAL_REPLY_UNAVAILABLE } from './sales-reply-prompt';
 import { getMerchantVirtualAgent } from './virtual-agent-context';
 import { resolveContextualAgent, contextualAgentPrompt, type ContextualAgent } from './contextual-agent-routing';
@@ -964,6 +964,29 @@ export async function readReplyCatalog(merchantId: number) {
     ? { ids: negotiationProductIds(interpretation) } : undefined);
 }
 
+/** A pending merchant decision still owns the sale. A separate catalog price is read-only. */
+async function replyWhileMerchantReviews(merchantId: number, message: string) {
+  const ar = /[\u0600-\u06ff]/.test(message);
+  const waiting = ar ? 'استفسارك مسجل وننتظر رد الفريق. وتقدر تسألني عن سعر صنف آخر بكتابة «بكم» واسم الصنف.'
+    : 'Your question is with the store team. To check another item, ask “How much is” followed by its name.';
+  const name = /^(?:بكم\s+|(?:وش|كم)\s+سعر\s+|سعر\s+|how much is\s+(?:the\s+)?|(?:what is|what’s|what's) the price of\s+(?:the\s+)?)([^؟?!\r\n]{1,255})[؟?]?$/i.exec(message.trim())?.[1].trim();
+  if (!name) return waiting;
+  const unconfirmed = ar ? 'ما تأكدت من سعر صنف متاح بهذا الاسم. ننتظر رد الفريق على استفسارك السابق.'
+    : "I couldn't verify a price for an available item with that name. The team is still reviewing your earlier question.";
+  try {
+    const rows = await getProductsByMerchantId(merchantId,{exactName:name,limit:2});
+    if (rows.length > 1) return ar ? 'فيه أكثر من صنف بنفس الاسم. أي نسخة تقصد؟ ما زلنا ننتظر رد الفريق على استفسارك السابق.'
+      : 'More than one item has that name. Which version do you mean? Your earlier question is still with the team.';
+    const product = rows.length === 1 ? filterProductsAvailableForSale(rows)[0] : undefined;
+    if (!product || product.merchantId !== merchantId || product.priceUnit !== 'minor' || !Number.isSafeInteger(product.price)
+      || product.price <= 0 || !['SAR','USD'].includes(product.currency)) return unconfirmed;
+    const label = ar ? product.nameAr || product.name : product.name;
+    const price = formatProductPrice(product, ar ? 'ar-SA' : 'en-US');
+    return ar ? `سعر ${label} في الكتالوج ${price} للوحدة. استفسارك السابق ما زال عند الفريق.`
+      : `The catalog price for ${label} is ${price} per unit. The team is still reviewing your earlier question.`;
+  } catch { return unconfirmed; }
+}
+
 export async function searchRelevantProducts(
   message: string,
   allProducts: any[],
@@ -1649,7 +1672,7 @@ type ChatWithSariParams = {
   conversationId?: number;
   incomingMessageId?: number;
   isGroupMessage?: boolean;
-  onSalesDraft?: (source: 'catalog' | 'model', draft: string, productIds: number[]) => void;
+  onSalesDraft?: (source: 'catalog' | 'model' | 'guardrail', draft: string, productIds: number[]) => void;
 };
 
 export function chatWithSari(params: ChatWithSariParams): Promise<string> {
@@ -1679,7 +1702,7 @@ async function chatWithSariScoped(params: ChatWithSariParams): Promise<string> {
     try {
       const { hasOpenEscalation } = await import('./escalation-relay');
       if (await hasOpenEscalation(params.merchantId, params.conversationId, params.customerPhone, memoryHistoryCutoff)) {
-        return 'استفسارك مسجل للمتابعة مع فريق المتجر. ننتظر رد الفريق قبل متابعة الطلب.';
+        return await replyWhileMerchantReviews(params.merchantId,params.message);
       }
     } catch {
       return 'تعذر التحقق من حالة متابعة فريق المتجر الآن. يرجى المحاولة لاحقاً.';
@@ -2810,7 +2833,11 @@ ${sanitizeForPrompt(selectedAgent.personalityPrompt)}
 
     // An interpreted turn must never retry without its history, facts and policy,
     // nor promise a follow-up or notify staff solely because generation failed.
-    if (hasConversationUnderstanding()) return CONTEXTUAL_REPLY_UNAVAILABLE;
+    if (hasConversationUnderstanding()) {
+      const pending = budgetAlternativeReply(currentConversationUnderstanding(params.message), [], params.message);
+      if (pending) params.onSalesDraft?.('guardrail', pending, []);
+      return pending ?? CONTEXTUAL_REPLY_UNAVAILABLE;
+    }
 
     // ═══════════════════════════════════════════════════
     // ALL RETRIES FAILED — legacy non-contextual fallback based on error type
